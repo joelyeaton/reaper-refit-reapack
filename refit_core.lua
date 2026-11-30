@@ -361,6 +361,7 @@ function core.run_of(items, item)
     local group = R.GetMediaItemInfo_Value(it, "I_GROUPID")
     local take = R.GetActiveTake(it)
     local ofs = take and R.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") or 0
+    local rate = take and R.GetMediaItemTakeInfo_Value(take, "D_PLAYRATE") or 1
     local m = get_meta(it)
     local seg = m and tonumber(m.seg)
     -- the next piece number continues a run across a gap: shortening a grouped bed by its
@@ -375,7 +376,7 @@ function core.run_of(items, item)
     end
     run[#run + 1] = it
     prev_end = math.max(prev_end, pos + len)
-    prev_group, prev_seg, prev_src_end = group, seg, ofs + len
+    prev_group, prev_seg, prev_src_end = group, seg, ofs + len * rate   -- source seconds
   end
   for _, r in ipairs(runs) do
     for _, it in ipairs(r) do if it == item then return r end end
