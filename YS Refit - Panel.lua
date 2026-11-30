@@ -757,6 +757,7 @@ local function frame()
 
   -- everything else, out of the way
   ImGui.Dummy(ctx, 0, GAP)
+  if S.open_options then ImGui.SetNextItemOpen(ctx, true); S.open_options = nil end   -- tests
   if ImGui.CollapsingHeader(ctx, "Options") then
     local cdk, dk = ImGui.Checkbox(ctx, "Dock in REAPER's docker", S.docked)
     if cdk then S.dock_request = dk and (S.dock_id < 0 and S.dock_id or -1) or 0 end
@@ -779,11 +780,12 @@ local function frame()
       end
       ImGui.EndCombo(ctx)
     end
-    local BPB = { { 4, "4 beats per bar (most music)" }, { 3, "3 beats per bar (3/4, waltz)" },
-      { 2, "2 beats per bar (6/8 or 12/8 felt in two)" }, { 6, "6 beats per bar (6/8 felt in six)" },
-      { 5, "5 beats per bar" }, { 7, "7 beats per bar" } }
+    local BPB = { { 4, "4 (most music)" }, { 3, "3 (3/4, waltz)" }, { 2, "2 (6/8 or 12/8 felt in two)" },
+      { 6, "6 (6/8 felt in six)" }, { 5, "5" }, { 7, "7" } }
     local bcur = 1
     for i, o in ipairs(BPB) do if o[1] == (tonumber(S.settings.bpb) or 4) then bcur = i end end
+    ImGui.Text(ctx, "Beats per bar")
+    help("Where the bar lines fall. Cuts land on them, and Sections counts them.")
     ImGui.SetNextItemWidth(ctx, -1)
     if ImGui.BeginCombo(ctx, "##bpb", BPB[bcur][2]) then
       for i, o in ipairs(BPB) do
@@ -791,7 +793,6 @@ local function frame()
       end
       ImGui.EndCombo(ctx)
     end
-    help("Where the bar lines fall. Cuts land on them, and Sections counts them.")
     local cb, keep = ImGui.Checkbox(ctx, "Keep bars intact", S.settings.snap == "bar")
     if cb then S.settings.snap = keep and "bar" or "beat"; settings_changed() end
     help("Never drop or add a beat. The length is then accurate to half a bar instead of half a beat.")
@@ -806,6 +807,7 @@ local function frame()
       if ImGui.IsItemDeactivatedAfterEdit(ctx) then settings_changed() end
     end
   end
+  if S.scroll_bottom then ImGui.SetScrollHereY(ctx, 1.0); S.scroll_bottom = nil end   -- tests
 end
 
 -------------------------------------------------------------------------- main loop

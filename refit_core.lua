@@ -201,9 +201,15 @@ core.NEED_UV_TEXT = "YS Refit's beat analysis needs Python, and there's none on 
   .. "Everything goes in REAPER's resource folder (reaper-refit); nothing else on your Mac changes."
 
 local job_seq = 0
+local pruned = false
 local function job_dir()
   local d = R.GetResourcePath() .. "/reaper-refit"
   R.RecursiveCreateDirectory(d, 0)
+  if not pruned then
+    -- files of jobs cancelled just before REAPER quit (nothing was left to tidy them)
+    pruned = true
+    os.execute("find " .. shell_quote(d) .. " -maxdepth 1 -name 'job-*' -mmin +60 -delete 2>/dev/null &")
+  end
   return d
 end
 
