@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 joelyeaton. Free software under the GNU GPL, version 3 or later (see LICENSE).
-"""Reaper Refit analyzer: fit a music bed to a target length by rearranging its own beats.
+"""YS Refit analyzer: fit a music bed to a target length by rearranging its own beats.
 
 Clean-room implementation built from published, public prior art only:
   * Paul Lamere, "The Infinite Jukebox" (2012): beat-level similarity graph, jump between

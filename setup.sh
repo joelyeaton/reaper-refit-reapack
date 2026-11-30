@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 joelyeaton. Free software under the GNU GPL, version 3 or later (see LICENSE).
-# One-time setup for Reaper Refit's analyzer: a Python environment with librosa, numpy and
-# soundfile. Run by "Reaper Refit - Setup" and by the panel, or by hand:
+# One-time setup for YS Refit's analyzer: a Python environment with librosa, numpy and
+# soundfile. Run by "YS Refit - Setup" and by the panel, or by hand:
 #   ./setup.sh            (creates .venv next to this file)
 #   ./setup.sh /some/dir  (creates the environment there instead)
 #

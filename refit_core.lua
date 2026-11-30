@@ -1,4 +1,4 @@
--- Reaper Refit: shared core for the REAPER actions (panel and quick fit).
+-- YS Refit: shared core for the REAPER actions (panel and quick fit).
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Copyright (C) 2026 joelyeaton. Free software under the GNU GPL, version 3 or later (see LICENSE).
 --
@@ -192,7 +192,7 @@ function core.poll_setup(job)
   return "error", msg .. "\n(full log: " .. job.log .. ")"
 end
 
-core.NEED_UV_TEXT = "Reaper Refit's beat analysis needs Python, and there's none on this Mac. "
+core.NEED_UV_TEXT = "YS Refit's beat analysis needs Python, and there's none on this Mac. "
   .. "It can download uv (a small Python installer from astral.sh, checked against its published "
   .. "checksum), which then fetches Python and the analysis libraries: about 150 MB in all. "
   .. "Everything goes in REAPER's resource folder (reaper-refit); nothing else on your Mac changes."
@@ -523,7 +523,7 @@ function core.apply(bed, res, settings, position)
   R.UpdateArrange()
   local what = res.mode == "fade" and "fade-out ending" or res.mode == "late" and "later start"
     or string.format("%d cut%s", #segs - 1, #segs == 2 and "" or "s")
-  R.Undo_EndBlock2(0, string.format("Reaper Refit: %s, %s", core.fmt_time(res.result_duration), what), -1)
+  R.Undo_EndBlock2(0, string.format("YS Refit: %s, %s", core.fmt_time(res.result_duration), what), -1)
   return made
 end
 
@@ -545,7 +545,7 @@ function core.restore(bed)
   set_meta(first, nil)
   R.PreventUIRefresh(-1)
   R.UpdateArrange()
-  R.Undo_EndBlock2(0, "Reaper Refit: restore original", -1)
+  R.Undo_EndBlock2(0, "YS Refit: restore original", -1)
   return first
 end
 

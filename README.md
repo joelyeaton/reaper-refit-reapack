@@ -1,4 +1,4 @@
-# Reaper Refit
+# YS Refit
 
 Fit a music bed to any length in REAPER by rearranging the bed's own beats and bars. The real
 intro and real ending are kept, and each edit lands on a beat with an equal-power crossfade.
@@ -6,6 +6,9 @@ The result is a chain of ordinary, non-destructive items cut from the same sourc
 
 Needs macOS and REAPER 7 with [ReaPack](https://reapack.com). Nothing else: the beat analysis
 sets itself up the first time you open the panel.
+
+Formerly called Reaper Refit. Installs from before 0.5.0 update in place: the actions are
+now named YS Refit, so a shortcut or toolbar button for an old action needs setting again.
 
 ## Install
 
@@ -15,20 +18,20 @@ sets itself up the first time you open the panel.
    https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/main/index.xml
    ```
 
-2. **Extensions › ReaPack › Browse packages**: right-click › Install on **Reaper Refit** and on
+2. **Extensions › ReaPack › Browse packages**: right-click › Install on **YS Refit** and on
    **ReaImGui** (the panel's toolkit), click Apply, then restart REAPER.
-3. Open **Reaper Refit - Panel** from the Actions list. The first time, it gets the beat
+3. Open **YS Refit - Panel** from the Actions list. The first time, it gets the beat
    analysis ready by itself (Python and a few libraries, usually under a minute). If your Mac
    has no Python, it asks once before downloading [uv](https://docs.astral.sh/uv/), a small
    Python installer, which fetches the rest. Everything goes in REAPER's resource folder
    (`reaper-refit`); nothing else on your Mac changes.
 
 ReaPack keeps the scripts up to date. Updates don't touch the analysis setup. (The
-**Reaper Refit - Setup** action does the same setup without the panel, if you prefer.)
+**YS Refit - Setup** action does the same setup without the panel, if you prefer.)
 
 ## Using it
 
-Open **Reaper Refit - Panel** from the Actions list and select a music item.
+Open **YS Refit - Panel** from the Actions list and select a music item.
 
 - Type a **Length** (`1:45` or `105`) and click **Go**. **–** and **+** nudge by a bar, and so
   does scrolling over the length. The round-arrow button restores the original item.
@@ -50,7 +53,7 @@ Open **Reaper Refit - Panel** from the Actions list and select a music item.
 Each fit is one undo step. Settings are stored on the bed, so selecting it later picks up
 where you left off.
 
-**Reaper Refit - Fit selected music item** does the same without the panel (no ReaImGui
+**YS Refit - Fit selected music item** does the same without the panel (no ReaImGui
 needed): select the bed and the speech items and it fits the bed under the speech; select
 the bed alone and it fits to the time selection, or asks for a length.
 
