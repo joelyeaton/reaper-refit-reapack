@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="YS Refit" commit="6b25a463b8a8e00d5bf6545c070ef5507f952cac">
+<index version="1" name="YS Refit" commit="5b72bea33f7478c36d02e7a94d8d2021a1bf7f01">
   <metadata>
     <description><![CDATA[{\rtf1\ansi\deff0 Fit a music bed to any length by rearranging its own beats and bars. The real intro and ending are kept, and each edit lands on a beat with an equal-power crossfade.\par\par Also install ReaImGui (the panel's toolkit) and restart REAPER. The first time you open YS Refit - Panel, it sets up the beat analysis by itself; on a Mac without Python it asks once before downloading uv, which fetches Python into REAPER's resource folder. macOS only.\par\par For a toolbar button, add YS Refit - Panel to a toolbar and pick the ys_refit icon, which is installed for you. The button lights while the panel is open; click it again to close the panel.\par\par }]]></description>
     <link rel="website">https://github.com/joelyeaton/reaper-refit-reapack</link>
@@ -10,18 +10,18 @@
         <description><![CDATA[{\rtf1\ansi\deff0 Fit a music bed to any length by rearranging its own beats and bars. The real intro and ending are kept, and each edit lands on a beat with an equal-power crossfade.\par\par Also install ReaImGui (the panel's toolkit) and restart REAPER. The first time you open YS Refit - Panel, it sets up the beat analysis by itself; on a Mac without Python it asks once before downloading uv, which fetches Python into REAPER's resource folder. macOS only.\par\par For a toolbar button, add YS Refit - Panel to a toolbar and pick the ys_refit icon, which is installed for you. The button lights while the panel is open; click it again to close the panel.\par\par }]]></description>
         <link rel="website">https://github.com/joelyeaton/reaper-refit-reapack</link>
       </metadata>
-      <version name="0.6.3" author="joelyeaton" time="2026-11-30T16:20:38Z">
-        <changelog><![CDATA[Long fits use much less memory (up to about 60% less), with the same results.]]></changelog>
-        <source main="main" file="YS Refit - Panel.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/YS%20Refit%20-%20Panel.lua</source>
-        <source main="main" file="YS Refit - Fit selected music item.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/YS%20Refit%20-%20Fit%20selected%20music%20item.lua</source>
-        <source main="main" file="YS Refit - Setup.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/YS%20Refit%20-%20Setup.lua</source>
-        <source file="refit_core.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/refit_core.lua</source>
-        <source file="refit/analyzer.py">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/refit/analyzer.py</source>
-        <source file="setup.sh">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/setup.sh</source>
-        <source file="requirements.lock">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/requirements.lock</source>
-        <source type="data" file="toolbar_icons/ys_refit.png">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/toolbar_icons/ys_refit.png</source>
-        <source type="data" file="toolbar_icons/150/ys_refit.png">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/toolbar_icons/150/ys_refit.png</source>
-        <source type="data" file="toolbar_icons/200/ys_refit.png">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/6b25a463b8a8e00d5bf6545c070ef5507f952cac/toolbar_icons/200/ys_refit.png</source>
+      <version name="0.6.4" author="joelyeaton" time="2026-11-30T16:49:09Z">
+        <changelog><![CDATA[A one-piece bed (a fade-out, a later start or a fit with no cuts) duplicated right after itself is now its own bed, so re-fitting one copy leaves the other alone.]]></changelog>
+        <source main="main" file="YS Refit - Panel.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/YS%20Refit%20-%20Panel.lua</source>
+        <source main="main" file="YS Refit - Fit selected music item.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/YS%20Refit%20-%20Fit%20selected%20music%20item.lua</source>
+        <source main="main" file="YS Refit - Setup.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/YS%20Refit%20-%20Setup.lua</source>
+        <source file="refit_core.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/refit_core.lua</source>
+        <source file="refit/analyzer.py">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/refit/analyzer.py</source>
+        <source file="setup.sh">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/setup.sh</source>
+        <source file="requirements.lock">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/requirements.lock</source>
+        <source type="data" file="toolbar_icons/ys_refit.png">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/toolbar_icons/ys_refit.png</source>
+        <source type="data" file="toolbar_icons/150/ys_refit.png">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/toolbar_icons/150/ys_refit.png</source>
+        <source type="data" file="toolbar_icons/200/ys_refit.png">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/5b72bea33f7478c36d02e7a94d8d2021a1bf7f01/toolbar_icons/200/ys_refit.png</source>
       </version>
     </reapack>
   </category>
