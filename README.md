@@ -50,7 +50,8 @@ Each fit is one undo step. Settings are stored on the bed, so selecting it later
 where you left off.
 
 **Reaper Refit - Fit selected music item** does the same without the panel (no ReaImGui
-needed): it fits the selected bed to the time selection, or asks for a length.
+needed): select the bed and the speech items and it fits the bed under the speech; select
+the bed alone and it fits to the time selection, or asks for a length.
 
 ## Credits
 

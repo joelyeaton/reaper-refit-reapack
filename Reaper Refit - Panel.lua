@@ -160,27 +160,9 @@ local function settings_changed()
 end
 
 --- "Try another version": avoid the jumps of every version so far.
-local QUALITY = { s = "smooth", o = "ok", r = "rough" }
-local fit_under_selected, selection_key     -- defined with the selection helpers below
+local fit_under_selected                     -- defined with the selection helpers below
 
---- The cuts of the bed on the timeline: { jump = "from:to", quality = "smooth"|"ok"|"rough" }.
-local function cut_info(bed)
-  local n = #bed.items - 1
-  local res = S.result
-  if res and res.mode == "fit" and #(res.jumps or {}) == n then
-    local t = {}
-    for i, j in ipairs(res.jumps) do t[i] = { jump = string.format("%d:%d", j.from_beat, j.to_beat), quality = j.quality or "ok" } end
-    return t
-  end
-  local m = bed.meta or {}
-  local jumps, qs = {}, {}
-  for j in tostring(m.cur or ""):gmatch("%d+:%d+") do jumps[#jumps + 1] = j end
-  for q in tostring(m.q or ""):gmatch("[sor]") do qs[#qs + 1] = q end
-  if #jumps ~= n then return {} end
-  local t = {}
-  for i = 1, n do t[i] = { jump = jumps[i], quality = QUALITY[qs[i] or "o"] } end
-  return t
-end
+local function cut_info(bed) return core.cut_info(bed, S.result) end
 
 --- Re-fit with one cut swapped for the next-best (other cuts may move to keep the length).
 local function swap_cut(i)
@@ -248,7 +230,7 @@ local function poll_jobs()
             if b and b.chain_id then fresh = b; break end
           end
           S.bed = fresh
-          S.sel_item = selection_key()
+          S.sel_item = core.selection().key
         end
       else
         S.error, S.message = res, nil
@@ -262,40 +244,19 @@ local function poll_jobs()
   end
 end
 
---- Selected items that aren't part of the bed (e.g. speech): their combined span, or nil.
-local function others_span(bed)
-  local mine = {}
-  for _, it in ipairs(bed.items) do mine[tostring(it)] = true end
-  local a, b, n = math.huge, -math.huge, 0
-  for i = 0, math.min(R.CountSelectedMediaItems(0), 500) - 1 do
-    local it = R.GetSelectedMediaItem(0, i)
-    if not mine[tostring(it)] then
-      local pos = R.GetMediaItemInfo_Value(it, "D_POSITION")
-      a, b, n = math.min(a, pos), math.max(b, pos + R.GetMediaItemInfo_Value(it, "D_LENGTH")), n + 1
-    end
-  end
-  if n > 0 and b - a > 0.01 then return a, b, n end
-end
-
 --- Fit the bed to the span of the other selected items and line it up with them.
 fit_under_selected = function()
-  local a, b = others_span(S.bed)
+  local a, b = core.others_span(S.bed)            -- fresh: the selection may have just changed
   if not a then return false end
   first_version(); set_target(b - a); request_fit(S.target, a)
   return true
 end
 
-selection_key = function()
-  local n = R.CountSelectedMediaItems(0)
-  local t = { n }
-  for i = 0, math.min(n, 500) - 1 do t[#t + 1] = tostring(R.GetSelectedMediaItem(0, i)) end
-  return table.concat(t, ",")
-end
-
 local function watch_project()
   -- selection: the bed stays while any of its items is still selected, so other items (the
   -- speech) can be added to the selection; otherwise the first selected item is the bed
-  local key = selection_key()
+  S.sel = core.selection()                   -- once per frame; the drawing code reuses it
+  local key = S.sel.key
   if key ~= S.sel_item then
     S.sel_item = key
     local keep = false
@@ -601,7 +562,7 @@ local function frame()
     end
     tooltip("Fit the bed to the time selection and move it to the selection's start")
   end
-  local oa, ob, on = others_span(bed)
+  local oa, ob, on = core.others_span(bed, S.sel)
   if oa then
     if button(string.format("Fit under selected item%s (%s)", on == 1 and "" or "s", fmt(ob - oa, 1)), -1) then
       fit_under_selected()

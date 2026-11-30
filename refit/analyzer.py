@@ -28,8 +28,10 @@ Pipeline
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
+import os
 import sys
 import time
 from dataclasses import dataclass, field
@@ -62,6 +64,23 @@ def _load(path: str):
     return y, sr
 
 
+def _harmonic(y: np.ndarray, sr: int, block: float = 30.0, pad: float = 3.0) -> np.ndarray:
+    """librosa's harmonic/percussive separation, in overlapping blocks so memory stays small
+    on long files (all at once needs about 3 GB for an 11-minute bed). The median filters
+    reach well under a second, so a 3 s overlap gives the same result as one pass."""
+    import librosa
+    n = y.size
+    b, pd = int(block * sr) // HOP * HOP, int(pad * sr) // HOP * HOP   # on the STFT frame grid
+    if n <= b + 2 * pd:
+        return librosa.effects.harmonic(y, margin=2.0)
+    out = np.empty_like(y)
+    for s in range(0, n, b):
+        e = min(n, s + b)
+        lo, hi = max(0, s - pd), min(n, e + pd)
+        out[s:e] = librosa.effects.harmonic(y[lo:hi], margin=2.0)[s - lo:s - lo + (e - s)]
+    return out
+
+
 def analyze(path: str, beats_per_bar: int = 4, verbose: bool = False) -> Analysis:
     import librosa
 
@@ -79,14 +98,16 @@ def analyze(path: str, beats_per_bar: int = 4, verbose: bool = False) -> Analysi
     beat_times = librosa.frames_to_time(beats, sr=sr, hop_length=HOP)
 
     # ---- per-unit features. Unit i spans [beat i, beat i+1).
-    harm = librosa.effects.harmonic(y, margin=2.0)
+    harm = _harmonic(y, sr)
     chroma = librosa.feature.chroma_cqt(y=harm, sr=sr, hop_length=HOP)
     mfcc = librosa.feature.mfcc(y=y, sr=sr, hop_length=HOP, n_mfcc=14)[1:]  # drop energy term
     rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
 
     n_frames = min(chroma.shape[1], mfcc.shape[1], rms.shape[0])
     idx = beats[beats < n_frames]
-    sync = lambda X, agg: librosa.util.sync(X[..., :n_frames], idx, aggregate=agg, pad=False)
+    def sync(X, agg):
+        return librosa.util.sync(X[..., :n_frames], idx, aggregate=agg, pad=False)
+
     C = sync(chroma, np.median).T                    # (M, 12)
     F = sync(mfcc, np.mean).T                        # (M, 13)
     L = 20 * np.log10(sync(rms[None, :], np.mean)[0] + 1e-6)   # (M,)
@@ -98,7 +119,9 @@ def analyze(path: str, beats_per_bar: int = 4, verbose: bool = False) -> Analysi
     low_at = low[np.minimum(idx[:M], low.size - 1)]
     Cn = C / (np.linalg.norm(C, axis=1, keepdims=True) + 1e-9)
     chroma_change = np.r_[0.0, 1.0 - np.sum(Cn[1:] * Cn[:-1], axis=1)]
-    z = lambda v: (v - v.mean()) / (v.std() + 1e-9)
+    def z(v):
+        return (v - v.mean()) / (v.std() + 1e-9)
+
     local_cues = z(low_at) + z(chroma_change)
 
     # ---- beat-to-beat distance (all pairs), each term scaled to ~unit spread.
@@ -108,7 +131,9 @@ def analyze(path: str, beats_per_bar: int = 4, verbose: bool = False) -> Analysi
     d_mfcc = np.sqrt(np.maximum(sq[:, None] + sq[None, :] - 2 * Fz @ Fz.T, 0.0)) / math.sqrt(Fz.shape[1])
     d_loud = np.abs(L[:, None] - L[None, :]) / 6.0       # 6 dB apart ~ one unit
     off = ~np.eye(M, dtype=bool)
-    norm = lambda D: D / (np.median(D[off]) + 1e-9)
+    def norm(D):
+        return D / (np.median(D[off]) + 1e-9)
+
     dist = norm(norm(d_chroma) + norm(d_mfcc) + 0.5 * norm(d_loud))
 
     # ---- downbeat phase. Local cues (kick-range onsets, harmonic change) plus structure:
@@ -133,21 +158,28 @@ def analyze(path: str, beats_per_bar: int = 4, verbose: bool = False) -> Analysi
 
 
 ANALYSIS_VERSION = 2
+LINEAR_XFADE_CORR = 0.4   # aligned edits at least this correlated get a linear crossfade
+
+
+def _cache_dir() -> str:
+    """Where analyses (and the compiled search) are kept; REFIT_CACHE_DIR overrides it."""
+    return os.environ.get("REFIT_CACHE_DIR") or os.path.join(os.path.expanduser("~/Library/Caches"),
+                                                              "reaper-refit")
 
 
 def analyze_cached(path: str, beats_per_bar: int = 4, verbose: bool = False) -> Analysis:
     """analyze(), memoised in ~/Library/Caches/reaper-refit by path, size and mtime, so a
     second length for the same bed takes a fraction of a second."""
     import hashlib
-    import os
     st = os.stat(path)
     key = hashlib.sha1(f"{ANALYSIS_VERSION}|{os.path.abspath(path)}|{st.st_size}|"
                        f"{st.st_mtime_ns}|{beats_per_bar}".encode()).hexdigest()[:20]
-    cdir = os.path.join(os.path.expanduser("~/Library/Caches"), "reaper-refit")
+    cdir = _cache_dir()
     cfile = os.path.join(cdir, key + ".npz")
     if os.path.exists(cfile):
         try:
             z = np.load(cfile)
+            os.utime(cfile)                      # recently used: kept by _prune_cache
             if verbose:
                 print("analysis: cached", file=sys.stderr)
             return Analysis(path, float(z["duration"]), float(z["tempo"]), z["beat_times"],
@@ -161,9 +193,25 @@ def analyze_cached(path: str, beats_per_bar: int = 4, verbose: bool = False) -> 
         np.savez_compressed(tmp, duration=a.duration, tempo=a.tempo, beat_times=a.beat_times,
                             phase=a.downbeat_phase, dist=a.dist.astype(np.float32))
         os.replace(tmp, cfile)
+        _prune_cache(cdir)
     except OSError:
         pass
     return a
+
+
+def _prune_cache(cdir: str, keep: int = 200, max_age_days: float = 90.0) -> None:
+    """Drop analyses not used for max_age_days, and all but the `keep` most recently used."""
+    import glob
+    files = []
+    for f in glob.glob(os.path.join(cdir, "*.npz")):
+        with contextlib.suppress(OSError):
+            files.append((os.path.getmtime(f), f))
+    files.sort(reverse=True)
+    cutoff = time.time() - max_age_days * 86400
+    for i, (mtime, f) in enumerate(files):
+        if i >= keep or mtime < cutoff:
+            with contextlib.suppress(OSError):
+                os.remove(f)
 
 
 def context_distance(dist: np.ndarray, before: int, after: int) -> np.ndarray:
@@ -268,7 +316,9 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
         # The kept part plays whole: no edit may leave or land inside it, and no forward jump
         # may skip over it (so the only way past it is to play it).
         u0, u1 = keep_units(a, keep)
-        inside_keep = lambda X: (X > u0) & (X < u1)
+        def inside_keep(X):
+            return (X > u0) & (X < u1)
+
         ok &= ~(inside_keep(P) | inside_keep(B) | ((P <= u0) & (B >= u1)))
     # "Try another version": jumps used by earlier versions (and the same jump shifted by up to
     # a bar, which sounds the same) cost extra, so other good jumps win when there are any.
@@ -279,7 +329,9 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
             b = p + (b0 - p0)
             if 0 <= b < M:
                 pen[p, b] = AVOID_PENALTY
-    window = 2 * bpb
+    # Layers to search around the estimate. Beat lengths drift, so over a long target the
+    # median-based estimate can be off by more than a bar: widen in proportion.
+    window = 2 * bpb + int(math.ceil(0.03 * t_exact))
     T_hi = int(math.ceil(t_exact)) + window
     # Preferred section length: aim for about target / section cuts, but only among the
     # good jumps (threshold first), and never at the cost of hitting the length.
@@ -289,6 +341,12 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
     K = (max_cuts if cuts is None else cuts) + 1       # cut counts tracked: 0 .. K-1
     if prefer is not None:
         K = min(17, max(K, prefer + 1))
+    # Lengthening: each backward jump can add at most the editable span (less one minimum
+    # run), so a long target needs at least this many cuts. Track enough of them.
+    if cuts is None:
+        gain = max(1, (hi_p - lo_p) - R)
+        need = int(math.ceil(max(0.0, t_exact - M) / gain))
+        K = min(64, max(K, need + 2))
     tolerance = median_unit if snap == "beat" else median_unit * bpb
 
     for thr in sorted({max_cost, max_cost * 1.3, max_cost * 1.7, max_cost * 2.5, 1e9}):
@@ -302,7 +360,7 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
             if verbose:
                 print(f"search: {ep.size} candidate jumps at distance <= {thr:.2f}, "
                       f"{len(plan.runs) - 1} cut(s)", file=sys.stderr)
-            for p, b in zip([r[1] for r in plan.runs[:-1]], [r[0] for r in plan.runs[1:]]):
+            for p, b in zip([r[1] for r in plan.runs[:-1]], [r[0] for r in plan.runs[1:]], strict=True):
                 plan.jumps.append({"from_beat": int(p), "to_beat": int(b),
                                    "from_time": round(float(bt[p]), 4),
                                    "to_time": round(float(bt[b]), 4),
@@ -317,6 +375,80 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
                      "fewer cuts or a shorter minimum section")
 
 
+_DP_KERNEL = None
+
+
+def _dp_kernel():
+    """The layered DP's inner loops, compiled with numba (installed with librosa) and cached
+    in the analysis cache folder, so later runs start without compiling."""
+    global _DP_KERNEL
+    if _DP_KERNEL is not None:
+        return _DP_KERNEL
+    os.environ.setdefault("NUMBA_CACHE_DIR", os.path.join(_cache_dir(), "numba"))
+    from numba import njit
+
+    @njit(cache=True, nogil=True)
+    def kernel(M, R, K, T_hi, lo, adj_ptr, adj_b, adj_c):
+        # back[t, k, p, r]: how state (k, p, r) at layer t was reached.
+        #   -1: played unit p-1 from (k, p-1, r-1)   -2: played it from (k, p-1, R)
+        #   >= 0: jumped from (k-1, that p, R)       -3: unreachable
+        INF = np.inf
+        cur = np.full((K, M + 1, R + 1), INF)
+        nxt = np.empty_like(cur)
+        cur[0, 0, R] = 0.0
+        back = np.full((T_hi + 1, K, M + 1, R + 1), -3, dtype=np.int16)
+        fin_c = np.full((T_hi + 1, K), INF)
+        fin_r = np.zeros((T_hi + 1, K), dtype=np.int64)
+        for t in range(T_hi):
+            nxt[:] = INF
+            bt = back[t + 1]
+            for k in range(K):
+                for p in range(M):
+                    # play unit p
+                    for r in range(1, R):
+                        v = cur[k, p, r - 1]
+                        if v < INF:
+                            nxt[k, p + 1, r] = v
+                            bt[k, p + 1, r] = -1
+                    a = cur[k, p, R - 1]
+                    b = cur[k, p, R]
+                    if a < INF or b < INF:
+                        if a <= b:
+                            nxt[k, p + 1, R] = a
+                            bt[k, p + 1, R] = -1
+                        else:
+                            nxt[k, p + 1, R] = b
+                            bt[k, p + 1, R] = -2
+            # jump: play unit b where p would have played (needs a full run first)
+            for k in range(K - 1):
+                for p in range(M):
+                    v0 = cur[k, p, R]
+                    if v0 == INF:
+                        continue
+                    for e in range(adj_ptr[p], adj_ptr[p + 1]):
+                        tgt = adj_b[e] + 1
+                        v = v0 + adj_c[e]
+                        if v < nxt[k + 1, tgt, 1]:
+                            nxt[k + 1, tgt, 1] = v
+                            bt[k + 1, tgt, 1] = p
+            if t + 1 >= lo:
+                for k in range(K):
+                    best = INF
+                    br = 0
+                    for r in range(R + 1):
+                        if nxt[k, M, r] < best:
+                            best = nxt[k, M, r]
+                            br = r
+                    fin_c[t + 1, k] = best
+                    fin_r[t + 1, k] = br
+            nxt[:, M, :] = INF                   # a finished path does not continue
+            cur, nxt = nxt, cur
+        return back, fin_c, fin_r
+
+    _DP_KERNEL = kernel
+    return kernel
+
+
 def _layered_dp(M, R, K, T_hi, ep, eb, ec, lam, duration_of, target, tolerance, lo, cuts=None,
                 prefer=None):
     """DAG layered by units played. State (k, p, r): k cuts so far, next unit to play is p
@@ -327,54 +459,15 @@ def _layered_dp(M, R, K, T_hi, ep, eb, ec, lam, duration_of, target, tolerance, 
     [lo, T_hi] that can finish yields candidates; within `tolerance` of the target, anything
     inside half of it counts as "nearest". cuts=None picks the lowest lam*k + distance;
     cuts=N picks exactly N cuts if possible, else the nearest count that works."""
-    INF = np.inf
-    S = (K, M + 1, R + 1)
-    cur = np.full(S, INF)
-    cur[0, 0, R] = 0.0
-    back = np.empty((T_hi + 1,) + S, dtype=np.int32)
-    jumped = np.zeros((T_hi + 1,) + S, dtype=bool)
-    finish = {}
-    flat = np.arange(np.prod(S)).reshape(S)
-    kk = np.repeat(np.arange(K - 1), ep.size)              # departure cut count per candidate
-    ep_k, eb_k, ec_k = np.tile(ep, K - 1), np.tile(eb, K - 1), np.tile(ec, K - 1)
-
-    for t in range(T_hi):
-        nxt = np.full_like(cur, INF)
-        bk = np.full(S, -1, dtype=np.int32)
-        nxt[:, 1:, 1:R] = cur[:, :-1, 0:R - 1]
-        bk[:, 1:, 1:R] = flat[:, :-1, 0:R - 1]
-        take_prev = cur[:, :-1, R - 1] <= cur[:, :-1, R]
-        nxt[:, 1:, R] = np.where(take_prev, cur[:, :-1, R - 1], cur[:, :-1, R])
-        bk[:, 1:, R] = np.where(take_prev, flat[:, :-1, R - 1], flat[:, :-1, R])
-        jm = np.zeros(S, dtype=bool)
-        if kk.size:
-            vals = cur[kk, ep_k, R] + ec_k
-            live = np.nonzero(np.isfinite(vals))[0]
-            if live.size:
-                k2, tgt, v, src_p, src_k = kk[live] + 1, eb_k[live] + 1, vals[live], ep_k[live], kk[live]
-                key = k2 * (M + 1) + tgt
-                order = np.lexsort((v, key))
-                ks = key[order]
-                first = order[np.r_[True, ks[1:] != ks[:-1]]]
-                k2, tgt, v, src_p, src_k = k2[first], tgt[first], v[first], src_p[first], src_k[first]
-                win = v < nxt[k2, tgt, 1]
-                k2, tgt, v, src_p, src_k = k2[win], tgt[win], v[win], src_p[win], src_k[win]
-                nxt[k2, tgt, 1] = v
-                bk[k2, tgt, 1] = flat[src_k, src_p, R]
-                jm[k2, tgt, 1] = True
-        back[t + 1] = bk
-        jumped[t + 1] = jm
-        if t + 1 >= lo:
-            for k in range(K):
-                row = nxt[k, M]
-                if np.isfinite(row.min()):
-                    finish[(t + 1, k)] = (float(row.min()), int(np.argmin(row)))
-        nxt[:, M, :] = INF                       # a finished path does not continue
-        cur = nxt
-
+    order = np.lexsort((eb, ep))                 # adjacency by departure unit, then landing
+    ep, eb, ec = ep[order], eb[order], ec[order]
+    adj_ptr = np.searchsorted(ep, np.arange(M + 1)).astype(np.int64)
+    back, fin_c, fin_r = _dp_kernel()(M, R, K, T_hi, lo, adj_ptr, eb.astype(np.int64),
+                                      ec.astype(np.float64))
     best = None
-    for (t, k), (c, r_end) in finish.items():
-        runs = _backtrack(back, jumped, S, t, k, r_end)
+    for t, k in zip(*np.nonzero(np.isfinite(fin_c)), strict=True):
+        c = float(fin_c[t, k])
+        runs = _backtrack(back, int(t), int(k), M, R, int(fin_r[t, k]))
         err = abs(duration_of(runs) - target)
         if err > tolerance:
             continue
@@ -392,15 +485,19 @@ def _layered_dp(M, R, K, T_hi, ep, eb, ec, lam, duration_of, target, tolerance, 
     return Plan(runs=best[1], cost=best[2])
 
 
-def _backtrack(back, jumped, S, t_end, k_end, r_end):
-    K, P1, R1 = S
-    k, p, r = k_end, P1 - 1, r_end
+def _backtrack(back, t_end, k_end, M, R, r_end):
+    k, p, r = k_end, M, r_end
     seq, jump_at = [], []
     for t in range(t_end, 0, -1):
         seq.append(p - 1)                        # unit played at step t
-        jump_at.append(bool(jumped[t][k, p, r]))
-        k, rem = divmod(int(back[t][k, p, r]), P1 * R1)
-        p, r = divmod(rem, R1)
+        code = int(back[t, k, p, r])
+        jump_at.append(code >= 0)
+        if code >= 0:
+            k, p, r = k - 1, code, R
+        elif code == -1:
+            p, r = p - 1, r - 1
+        else:
+            p, r = p - 1, R
     seq.reverse()
     jump_at.reverse()
     runs, start = [], seq[0]
@@ -427,7 +524,7 @@ def build_segments(a: Analysis, plan: Plan, xfade: float, align: str) -> list[di
     bt = a.beat_times
     M = len(bt) - 1
     edges = []
-    for k, (s, e) in enumerate(plan.runs):
+    for s, e in plan.runs:
         src_s = 0.0 if s == 0 else float(bt[s])
         src_e = a.duration if e == M else float(bt[e])
         edges.append((src_s, src_e))
@@ -493,6 +590,10 @@ def align_edits(path: str, segs: list[dict], duration: float, max_shift: float =
             shift = (lo + best - i0) / sr
             cur["align_shift"] = round(shift, 6)
             cur["align_correlation"] = round(float(corr[best]), 3)
+            # Equal power keeps the level of unrelated audio, but two very similar sides
+            # (correlated) add up louder, up to +2 dB mid-fade. From correlation 0.4 up a
+            # linear (equal-gain) crossfade is the closer match.
+            cur["edit_shape"] = "linear" if corr[best] >= LINEAR_XFADE_CORR else "equal_power"
             cur["source_offset"] = round(cur["source_offset"] + shift, 6)
     last = segs[-1]
     over = last["source_offset"] + last["length"] - duration
@@ -704,9 +805,10 @@ def main(argv=None):
             print(f"  {s['index']:>2}  {fmt(s['position']):>10}  {fmt(s['source_offset']):>10}"
                   f"  {s['length']:9.3f}  {s['crossfade']:.3f}")
         for j in res["jumps"]:
+            note = ("  (drops/adds a beat)" if not j["keeps_meter"]
+                    else "" if j["on_bar"] else "  (mid-bar)")
             print(f"  jump {fmt(j['from_time'])} -> {fmt(j['to_time'])}  distance "
-                  f"{j['distance']:.3f}"
-                  f"{'  (drops/adds a beat)' if not j['keeps_meter'] else '' if j['on_bar'] else '  (mid-bar)'}")
+                  f"{j['distance']:.3f}{note}")
 
 
 if __name__ == "__main__":

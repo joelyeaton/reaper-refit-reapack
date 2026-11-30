@@ -11,6 +11,7 @@ local core = {}
 
 core.EXT = "ReaperRefit"                 -- ExtState section and P_EXT key
 core.FADE_SHAPE_EQUAL_POWER = 7          -- REAPER shape 7: -3.0 dB at the midpoint (measured)
+core.FADE_SHAPE_LINEAR = 0               -- REAPER shape 0: -6.0 dB at the midpoint (equal gain)
 -- REAPER 7.82: setting D_FADE*DIR resets C_FADE*SHAPE to -1, so DIR is always set first.
 
 local script_dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])") or "./"
@@ -367,6 +368,12 @@ local function next_group_id()
   return maxg + 1
 end
 
+--- Crossfade shape for the edit into `seg`: linear where the analyzer found the two sides
+--- strongly correlated (they'd swell under equal power), equal power otherwise.
+local function edit_shape(seg)
+  return seg.edit_shape == "linear" and core.FADE_SHAPE_LINEAR or core.FADE_SHAPE_EQUAL_POWER
+end
+
 local function set_fade(it, side, len, shape, dir)
   R.SetMediaItemInfo_Value(it, "D_FADE" .. side .. "LEN_AUTO", 0)
   R.SetMediaItemInfo_Value(it, "D_FADE" .. side .. "LEN", len)
@@ -376,18 +383,72 @@ end
 
 --- Replace the bed with the segments in `res` (analyzer output). `position` optionally moves
 --- the bed. One undo step. Returns the new items.
+local function join_jumps(res, fmt)
+  local t = {}
+  for _, j in ipairs(res and res.jumps or {}) do t[#t + 1] = fmt(j) end
+  return #t > 0 and table.concat(t, ",") or "none"
+end
+
 --- The jumps of a fit as "from:to,..." (beats), "none" if it has none.
 function core.jumps_string(res)
-  local t = {}
-  for _, j in ipairs(res and res.jumps or {}) do t[#t + 1] = string.format("%d:%d", j.from_beat, j.to_beat) end
-  return #t > 0 and table.concat(t, ",") or "none"
+  return join_jumps(res, function(j) return string.format("%d:%d", j.from_beat, j.to_beat) end)
 end
 
 --- Each cut's rating as "s,o,r" (smooth / ok / rough), "none" if there are no cuts.
 function core.quality_string(res)
+  return join_jumps(res, function(j) return (j.quality or "ok"):sub(1, 1) end)
+end
+
+local QUALITY = { s = "smooth", o = "ok", r = "rough" }
+
+--- The cuts of a bed: { { jump = "from:to", quality = "smooth"|"ok"|"rough" }, ... }, from the
+--- fit just made (res) when it matches the bed, otherwise from what's stored on the bed.
+function core.cut_info(bed, res)
+  local n = #bed.items - 1
   local t = {}
-  for _, j in ipairs(res and res.jumps or {}) do t[#t + 1] = (j.quality or "ok"):sub(1, 1) end
-  return #t > 0 and table.concat(t, ",") or "none"
+  if res and res.mode == "fit" and #(res.jumps or {}) == n then
+    for i, j in ipairs(res.jumps) do
+      t[i] = { jump = string.format("%d:%d", j.from_beat, j.to_beat), quality = j.quality or "ok" }
+    end
+    return t
+  end
+  local m = bed.meta or {}
+  local jumps, qs = {}, {}
+  for j in tostring(m.cur or ""):gmatch("%d+:%d+") do jumps[#jumps + 1] = j end
+  for q in tostring(m.q or ""):gmatch("[sor]") do qs[#qs + 1] = q end
+  if #jumps ~= n then return {} end
+  for i = 1, n do t[i] = { jump = jumps[i], quality = QUALITY[qs[i] or "o"] } end
+  return t
+end
+
+-------------------------------------------------------------------------- selection
+local MAX_SCAN = 500                     -- selected items looked at (a bed plus its speech)
+
+--- The selected items (up to MAX_SCAN) and a key that changes when the selection does.
+function core.selection()
+  local n = R.CountSelectedMediaItems(0)
+  local items, key = {}, { n }
+  for i = 0, math.min(n, MAX_SCAN) - 1 do
+    local it = R.GetSelectedMediaItem(0, i)
+    items[#items + 1] = it
+    key[#key + 1] = tostring(it)
+  end
+  return { n = n, items = items, key = table.concat(key, ",") }
+end
+
+--- Selected items that aren't part of the bed (the speech, say): start, end and count of
+--- their combined span, or nil. `sel` is a core.selection() to reuse, if there is one.
+function core.others_span(bed, sel)
+  local mine = {}
+  for _, it in ipairs(bed.items) do mine[tostring(it)] = true end
+  local a, b, n = math.huge, -math.huge, 0
+  for _, it in ipairs((sel or core.selection()).items) do
+    if not mine[tostring(it)] and R.ValidatePtr2(0, it, "MediaItem*") then
+      local pos = R.GetMediaItemInfo_Value(it, "D_POSITION")
+      a, b, n = math.min(a, pos), math.max(b, pos + R.GetMediaItemInfo_Value(it, "D_LENGTH")), n + 1
+    end
+  end
+  if n > 0 and b - a > 0.01 then return a, b, n end
 end
 
 --- The bed's own outer fades: read from the items the first time, then kept in the chain's
@@ -446,10 +507,10 @@ function core.apply(bed, res, settings, position)
     R.SetMediaItemInfo_Value(it, "I_GROUPID", #segs > 1 and group or 0)
     if i == 1 and res.mode == "late" then set_fade(it, "IN", seg.fade_in, 0, 0)       -- short click guard
     elseif i == 1 then set_fade(it, "IN", math.min(fin.len, seg.length / 2), fin.shape, fin.dir)
-    else set_fade(it, "IN", seg.fade_in, core.FADE_SHAPE_EQUAL_POWER, 0) end
+    else set_fade(it, "IN", seg.fade_in, edit_shape(seg), 0) end
     if i == #segs and res.mode == "fade" then set_fade(it, "OUT", seg.fade_out, 0, 0) -- musical fade-out
     elseif i == #segs then set_fade(it, "OUT", math.min(fout.len, seg.length / 2), fout.shape, fout.dir)
-    else set_fade(it, "OUT", seg.fade_out, core.FADE_SHAPE_EQUAL_POWER, 0) end
+    else set_fade(it, "OUT", seg.fade_out, edit_shape(segs[i + 1]), 0) end
     set_meta(it, meta)
     made[#made + 1] = it
   end

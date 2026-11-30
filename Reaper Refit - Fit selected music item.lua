@@ -2,10 +2,13 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Copyright (C) 2026 joelyeaton. Free software under the GNU GPL, version 3 or later (see LICENSE).
 -- @about
---   Select a music item (or any item of a bed you've already refitted). With a time selection
---   the bed is fitted to it and moved to its start; otherwise a small dialog asks for the
---   length and the section length (long = as few cuts as possible; or about 32, 16, 8 or 4
---   bars between cuts). For drag-to-resize, use "Reaper Refit - Panel.lua". One undo step.
+--   Select a music item (or any item of a bed you've already refitted). With other items also
+--   selected (the speech, say), the bed is fitted under them: moved to the first one's start
+--   and ending with the last. With a time selection it's fitted to that instead; otherwise a
+--   small dialog asks for the length and the section length (long = as few cuts as possible;
+--   or about 32, 16, 8 or 4 bars between cuts). When several items are selected, a refitted
+--   bed, or else the longest item, is the music. For drag-to-resize, use the panel. One undo
+--   step.
 
 local R = reaper
 local TITLE = "Reaper Refit"
@@ -22,15 +25,32 @@ local function fit(item, target, settings, position)
   return core.apply(bed, res, settings, position), res
 end
 
+--- The music among the selected items: a refitted bed if one is selected, else the longest.
+local function pick_bed_item(sel)
+  local best, best_len
+  for _, it in ipairs(sel.items) do
+    local _, ext = R.GetSetMediaItemInfo_String(it, "P_EXT:" .. core.EXT, "", false)
+    if ext ~= "" then return it end
+    local len = R.GetMediaItemInfo_Value(it, "D_LENGTH")
+    if not best or len > best_len then best, best_len = it, len end
+  end
+  return best
+end
+
 local function main(quiet)
-  if R.CountSelectedMediaItems(0) < 1 then R.MB("Select a music item to refit.", TITLE, 0); return end
-  local item = R.GetSelectedMediaItem(0, 0)
+  local sel = core.selection()
+  if sel.n < 1 then R.MB("Select a music item to refit.", TITLE, 0); return end
+  local item = pick_bed_item(sel)
   local bed, err = core.bed_from_item(item)
   if not bed then R.MB(err, TITLE, 0); return end
   local settings = bed.settings
   local ts, te = R.GetSet_LoopTimeRange2(0, false, false, 0, 0, false)
+  local oa, ob = core.others_span(bed, sel)
   local target, position
-  if te - ts > 0.01 then
+  if oa then
+    target, position = ob - oa, oa                             -- under the selected speech
+    settings.avoid, settings.version = "none", 1
+  elseif te - ts > 0.01 then
     target, position = te - ts, ts
   else
     local ok, input = R.GetUserInputs(TITLE, 2,

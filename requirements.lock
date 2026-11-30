@@ -1,0 +1,67 @@
+certifi==2026.11.20
+    # via requests
+cffi==2.1.1
+    # via soundfile
+charset-normalizer==3.5.3
+    # via requests
+cloudpickle==3.1.3
+    # via joblib
+decorator==5.3.2
+    # via librosa
+idna==3.20
+    # via requests
+joblib==1.6.0
+    # via
+    #   librosa
+    #   scikit-learn
+lazy-loader==0.6
+    # via librosa
+librosa==1.0.1
+    # via -r requirements.txt
+llvmlite==0.50.0
+    # via numba
+msgpack==1.2.4
+    # via librosa
+narwhals==2.29.0
+    # via scikit-learn
+numba==0.68.1
+    # via librosa
+numpy==2.5.5
+    # via
+    #   -r requirements.txt
+    #   librosa
+    #   numba
+    #   scikit-learn
+    #   scipy
+    #   soundfile
+    #   soxr
+packaging==26.4
+    # via
+    #   lazy-loader
+    #   pooch
+platformdirs==4.14.9
+    # via pooch
+pooch==1.9.0
+    # via librosa
+pycparser==3.12 ; implementation_name != 'PyPy'
+    # via cffi
+requests==2.34.2
+    # via pooch
+scikit-learn==1.9.1
+    # via librosa
+scipy==1.18.1
+    # via
+    #   librosa
+    #   scikit-learn
+soundfile==0.14.0
+    # via
+    #   -r requirements.txt
+    #   librosa
+soxr==1.2.0
+    # via librosa
+threadpoolctl==3.8.0
+    # via scikit-learn
+typing-extensions==4.16.0
+    # via soundfile
+urllib3==2.8.0
+    # via requests
