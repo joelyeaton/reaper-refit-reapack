@@ -4,8 +4,8 @@ Fit a music bed to any length in REAPER by rearranging the bed's own beats and b
 intro and real ending are kept, and each edit lands on a beat with an equal-power crossfade.
 The result is a chain of ordinary, non-destructive items cut from the same source file.
 
-Needs macOS, REAPER 7, and either [uv](https://docs.astral.sh/uv/) or Python 3.10–3.13 (for
-the beat analysis, which uses librosa).
+Needs macOS and REAPER 7 with [ReaPack](https://reapack.com). Nothing else: the beat analysis
+sets itself up the first time you open the panel.
 
 ## Install
 
@@ -15,14 +15,16 @@ the beat analysis, which uses librosa).
    https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/main/index.xml
    ```
 
-2. **Extensions › ReaPack › Browse packages**, search "Reaper Refit", right-click › Install,
-   then Apply.
-3. Run **Reaper Refit - Setup** from the Actions list once. It sets up the Python environment
-   (in REAPER's resource folder, under `reaper-refit/venv`; this takes a minute or two) and
-   offers to install **ReaImGui**, which the panel needs. Restart REAPER after installing
-   ReaImGui.
+2. **Extensions › ReaPack › Browse packages**: right-click › Install on **Reaper Refit** and on
+   **ReaImGui** (the panel's toolkit), click Apply, then restart REAPER.
+3. Open **Reaper Refit - Panel** from the Actions list. The first time, it gets the beat
+   analysis ready by itself (Python and a few libraries, usually under a minute). If your Mac
+   has no Python, it asks once before downloading [uv](https://docs.astral.sh/uv/), a small
+   Python installer, which fetches the rest. Everything goes in REAPER's resource folder
+   (`reaper-refit`); nothing else on your Mac changes.
 
-ReaPack keeps the scripts up to date. Updates don't touch the Python environment.
+ReaPack keeps the scripts up to date. Updates don't touch the analysis setup. (The
+**Reaper Refit - Setup** action does the same setup without the panel, if you prefer.)
 
 ## Using it
 
