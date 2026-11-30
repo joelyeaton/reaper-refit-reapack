@@ -31,7 +31,8 @@ ReaPack keeps the scripts up to date. Updates don't touch the analysis setup. (T
 
 ## Using it
 
-Open **YS Refit - Panel** from the Actions list and select a music item.
+Open **YS Refit - Panel** from the Actions list and select a music item. The panel's window is
+titled *Reaper Refit by Yeaton Studios*.
 
 For a toolbar button: right-click a toolbar › Customize toolbar…, add **YS Refit - Panel**, and
 pick the **ys_refit** icon (installed with the scripts). The button lights while the panel is
