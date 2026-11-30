@@ -1,0 +1,63 @@
+# Reaper Refit
+
+Fit a music bed to any length in REAPER by rearranging the bed's own beats and bars. The real
+intro and real ending are kept, and each edit lands on a beat with an equal-power crossfade.
+The result is a chain of ordinary, non-destructive items cut from the same source file.
+
+Needs macOS, REAPER 7, and either [uv](https://docs.astral.sh/uv/) or Python 3.10–3.13 (for
+the beat analysis, which uses librosa).
+
+## Install
+
+1. In REAPER: **Extensions › ReaPack › Import repositories…**, paste this URL, and click OK:
+
+   ```text
+   https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/main/index.xml
+   ```
+
+2. **Extensions › ReaPack › Browse packages**, search "Reaper Refit", right-click › Install,
+   then Apply.
+3. Run **Reaper Refit - Setup** from the Actions list once. It sets up the Python environment
+   (in REAPER's resource folder, under `reaper-refit/venv`; this takes a minute or two) and
+   offers to install **ReaImGui**, which the panel needs. Restart REAPER after installing
+   ReaImGui.
+
+ReaPack keeps the scripts up to date. Updates don't touch the Python environment.
+
+## Using it
+
+Open **Reaper Refit - Panel** from the Actions list and select a music item.
+
+- Type a **Length** (`1:45` or `105`) and click **Go**. **–** and **+** nudge by a bar, and so
+  does scrolling over the length. The round-arrow button restores the original item.
+- With a time selection, **Use time selection** fits the bed to it.
+- Select the bed, then Cmd-click the voice items: **Fit under selected items** moves the bed
+  under them and fits it to their length.
+- **Try another version** gives the same length with different cuts.
+- **Sections**: *Long* uses as few cuts as possible; towards *Short* it rebuilds the bed from
+  shorter stretches for more variety.
+- Make a time selection over part of the bed and click **Keep the selected part** to make
+  that part always play whole.
+- Under **Result**, a dot marks each cut: green is smooth, amber is OK, red is rough. Click a
+  dot to swap in the next-best cut there.
+- Drag the right edge of a refitted bed to a new length, and it re-fits when you let go.
+- For lengths shorter than the bed's intro and ending together, the panel asks whether to
+  fade out the end or start later on a bar line.
+
+Each fit is one undo step. Settings are stored on the bed, so selecting it later picks up
+where you left off.
+
+**Reaper Refit - Fit selected music item** does the same without the panel (no ReaImGui
+needed): it fits the selected bed to the time selection, or asks for a length.
+
+## Credits
+
+Built from published research and open-source libraries:
+
+- Paul Lamere, "The Infinite Jukebox" (2012): a song as a graph of similar beats.
+- Simon Wenner et al., "Scalable Music: Automatic Music Retargeting and Synthesis",
+  Eurographics 2013: retargeting a piece to a duration by searching the beat graph.
+- Jonathan Foote, "Automatic Audio Segmentation Using a Measure of Audio Novelty", ICME 2000.
+- Daniel P. W. Ellis, "Beat Tracking by Dynamic Programming", 2007 (the beat tracker in
+  librosa).
+- [librosa](https://librosa.org) and [NumPy](https://numpy.org).

@@ -1,0 +1,475 @@
+-- Reaper Refit: shared core for the REAPER actions (panel and quick fit).
+--
+-- A "bed" is either a plain audio item or a refit chain: the items one refit produced,
+-- tagged with P_EXT:ReaperRefit (chain id + settings) and grouped. Re-fitting a chain
+-- rebuilds it from its first item, so take FX, volume, colour and the outer fades carry over.
+
+local R = reaper
+local core = {}
+
+core.EXT = "ReaperRefit"                 -- ExtState section and P_EXT key
+core.FADE_SHAPE_EQUAL_POWER = 7          -- REAPER shape 7: -3.0 dB at the midpoint (measured)
+-- REAPER 7.82: setting D_FADE*DIR resets C_FADE*SHAPE to -1, so DIR is always set first.
+
+local script_dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])") or "./"
+-- Two layouts: a checkout of the source repo (scripts in reaper/, analyzer in ../refit/,
+-- Python in ../.venv), or a ReaPack install (everything in one folder, refit/ beside the
+-- scripts, Python in REAPER's resource folder so updates never touch it).
+local repo_dir = script_dir:gsub("[/\\]reaper[/\\]$", "/")
+core.repo_dir = repo_dir
+core.venv_dir = repo_dir ~= script_dir and repo_dir .. ".venv"
+  or R.GetResourcePath() .. "/reaper-refit/venv"
+
+-- section: preferred section length in bars (4, 8, 16, 32) or "long" (as few cuts as possible)
+-- short:   for lengths shorter than the intro + ending: "fade" (fade out the end), "late"
+--          (start later, keep the real ending) or "none" (ask)
+-- keep:    "A-B", a part of the source (seconds) that must play whole, or "none"
+-- avoid:   "from:to,..." jumps used by earlier versions ("Try another version"), or "none"
+core.DEFAULTS = { cuts = "auto", section = "long", xfade = "auto", snap = "beat", min_run_bars = 2,
+  short = "none", keep = "none", avoid = "none", version = 1 }
+core.SETTING_KEYS = { "cuts", "section", "xfade", "snap", "min_run_bars", "short", "keep", "avoid", "version" }
+core.SECTION_STOPS = { 4, 8, 16, 32, "long" }
+
+-------------------------------------------------------------------------- small JSON decoder
+function core.json_decode(s)
+  local pos = 1
+  local function ws() pos = s:find("[^ \t\r\n]", pos) or #s + 1 end
+  local value
+  local function str()
+    local out, i = {}, pos + 1
+    while true do
+      local c = s:sub(i, i)
+      if c == "" then error("unterminated string") end
+      if c == '"' then pos = i + 1; return table.concat(out) end
+      if c == "\\" then
+        local n = s:sub(i + 1, i + 1)
+        local map = { n = "\n", t = "\t", r = "\r", b = "\b", f = "\f", ['"'] = '"', ["\\"] = "\\", ["/"] = "/" }
+        if n == "u" then
+          local cp = tonumber(s:sub(i + 2, i + 5), 16)
+          if cp >= 0xD800 and cp <= 0xDBFF and s:sub(i + 6, i + 7) == "\\u" then
+            local lo = tonumber(s:sub(i + 8, i + 11), 16)
+            cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
+            i = i + 6
+          end
+          out[#out + 1] = utf8.char(cp); i = i + 6
+        else
+          out[#out + 1] = map[n] or n; i = i + 2
+        end
+      else
+        out[#out + 1] = c; i = i + 1
+      end
+    end
+  end
+  function value()
+    ws()
+    local c = s:sub(pos, pos)
+    if c == "{" then
+      local t = {}; pos = pos + 1; ws()
+      if s:sub(pos, pos) == "}" then pos = pos + 1; return t end
+      while true do
+        ws(); local k = str(); ws()
+        assert(s:sub(pos, pos) == ":", "expected ':'"); pos = pos + 1
+        t[k] = value(); ws()
+        local d = s:sub(pos, pos); pos = pos + 1
+        if d == "}" then return t end
+        assert(d == ",", "expected ','")
+      end
+    elseif c == "[" then
+      local t = {}; pos = pos + 1; ws()
+      if s:sub(pos, pos) == "]" then pos = pos + 1; return t end
+      while true do
+        t[#t + 1] = value(); ws()
+        local d = s:sub(pos, pos); pos = pos + 1
+        if d == "]" then return t end
+        assert(d == ",", "expected ','")
+      end
+    elseif c == '"' then return str()
+    elseif s:sub(pos, pos + 3) == "true" then pos = pos + 4; return true
+    elseif s:sub(pos, pos + 4) == "false" then pos = pos + 5; return false
+    elseif s:sub(pos, pos + 3) == "null" then pos = pos + 4; return nil
+    else
+      local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", pos)
+      assert(num and #num > 0, "bad JSON at " .. pos)
+      pos = pos + #num
+      return tonumber(num)
+    end
+  end
+  return value()
+end
+
+-------------------------------------------------------------------------- small helpers
+function core.parse_time(s)
+  s = (s or ""):gsub("%s", "")
+  if s == "" then return nil end
+  local v = 0
+  for part in s:gmatch("[^:]+") do
+    local n = tonumber(part); if not n then return nil end
+    v = v * 60 + n
+  end
+  return v > 0 and v or nil
+end
+
+function core.fmt_time(t, decimals)
+  local d = decimals or 3
+  local sign = t < 0 and "-" or ""
+  t = math.abs(t)
+  local m = math.floor(t / 60)
+  local s = t - m * 60
+  if tonumber(string.format("%." .. d .. "f", s)) >= 60 then m, s = m + 1, 0 end
+  return string.format("%s%d:%0" .. (d > 0 and (3 + d) or 2) .. "." .. d .. "f", sign, m, s)
+end
+
+local function shell_quote(p) return "'" .. tostring(p):gsub("'", "'\\''") .. "'" end
+local function file_exists(p) local f = io.open(p, "r"); if f then f:close() end; return f ~= nil end
+local function read_file(p) local f = io.open(p, "r"); if not f then return nil end; local t = f:read("a"); f:close(); return t end
+
+local function serialize(t)
+  local keys = {}
+  for k in pairs(t) do keys[#keys + 1] = k end
+  table.sort(keys)
+  local parts = {}
+  for _, k in ipairs(keys) do parts[#parts + 1] = k .. "=" .. tostring(t[k]) end
+  return table.concat(parts, ";")
+end
+
+local function deserialize(s)
+  local t = {}
+  for k, v in (s or ""):gmatch("([^=;]+)=([^;]*)") do t[k] = tonumber(v) or v end
+  return t
+end
+
+function core.copy_settings(s)
+  local t = {}
+  for k, v in pairs(core.DEFAULTS) do t[k] = v end
+  for k, v in pairs(s or {}) do t[k] = v end
+  return t
+end
+
+-------------------------------------------------------------------------- analyzer
+function core.python_path()
+  local py = R.GetExtState(core.EXT, "python")
+  if py == "" then py = core.venv_dir .. "/bin/python" end
+  return py
+end
+
+function core.python_ready()
+  return file_exists(core.python_path())
+end
+
+--- Run setup.sh (Python environment for the analyzer) in the background.
+function core.start_setup()
+  local setup = core.repo_dir .. "setup.sh"
+  if not file_exists(setup) then return nil, "setup.sh not found at:\n" .. setup end
+  local d = R.GetResourcePath() .. "/reaper-refit"
+  R.RecursiveCreateDirectory(d, 0)
+  local log, done = d .. "/setup.log", d .. "/setup.done"
+  os.remove(done)
+  os.execute("( /bin/bash " .. shell_quote(setup) .. " " .. shell_quote(core.venv_dir) .. " > " .. shell_quote(log) .. " 2>&1; echo $? > "
+    .. shell_quote(done) .. " ) &")
+  return { log = log, done = done, started = R.time_precise() }
+end
+
+--- Returns "running", or "done", or "error", message (the last useful line of the log).
+function core.poll_setup(job)
+  local code = read_file(job.done)
+  if not code then return "running" end
+  os.remove(job.done)
+  if tonumber(code) == 0 and core.python_ready() then return "done" end
+  local logtext = read_file(job.log) or ""
+  local msg = logtext:match("error: ([^\n]+)") or logtext:match("([^\n]+)%s*$") or "setup failed"
+  return "error", msg .. "\n(full log: " .. job.log .. ")"
+end
+
+local job_seq = 0
+local function job_dir()
+  local d = R.GetResourcePath() .. "/reaper-refit"
+  R.RecursiveCreateDirectory(d, 0)
+  return d
+end
+
+--- Build the analyzer command. mode = "info" or "fit". Returns cmd, out_json, log, done.
+local function analyzer_command(path, mode, target, settings)
+  local py, analyzer = core.python_path(), core.repo_dir .. "refit/analyzer.py"
+  if not file_exists(py) then return nil, "Python not found at:\n" .. py .. "\n\nSee the README (setup)." end
+  if not file_exists(analyzer) then return nil, "Analyzer not found at:\n" .. analyzer end
+  job_seq = job_seq + 1
+  local base = string.format("%s/job-%d-%d", job_dir(), math.floor(R.time_precise() * 1000) % 100000000, job_seq)
+  local out, log, done = base .. ".json", base .. ".log", base .. ".done"
+  local args = { shell_quote(py), shell_quote(analyzer), shell_quote(path), "--json", shell_quote(out), "--quiet" }
+  if mode == "info" then
+    args[#args + 1] = "--info"
+  else
+    local s = core.copy_settings(settings)
+    args[#args + 1] = string.format("--target %.6f", target)
+    args[#args + 1] = "--cuts " .. tostring(s.cuts)
+    if s.cuts == "auto" and tonumber(s.section) then
+      args[#args + 1] = string.format("--section-bars %g", tonumber(s.section))
+    end
+    if s.xfade ~= "auto" and tonumber(s.xfade) then args[#args + 1] = string.format("--xfade %.4f", s.xfade) end
+    args[#args + 1] = "--snap " .. (s.snap == "bar" and "bar" or "beat")
+    args[#args + 1] = "--min-run-bars " .. math.max(1, math.floor(tonumber(s.min_run_bars) or 2))
+    if s.short == "fade" or s.short == "late" then args[#args + 1] = "--short " .. s.short end
+    if tostring(s.keep):match("^[%d.]+%-[%d.]+$") then args[#args + 1] = "--keep " .. s.keep end
+    if tostring(s.avoid):match("^[%d:,]+$") then args[#args + 1] = "--avoid " .. s.avoid end
+  end
+  local extra = R.GetExtState(core.EXT, "args")
+  if extra ~= "" then args[#args + 1] = extra end
+  return table.concat(args, " "), out, log, done
+end
+
+local function collect(out, log)
+  local text = read_file(out)
+  local logtext = read_file(log) or ""
+  if not text then
+    local msg = logtext:match("error: ([^\n]+)") or logtext:gsub("%s+$", "")
+    return nil, (msg ~= "" and msg or "analyzer produced no output")
+  end
+  local ok, res = pcall(core.json_decode, text)
+  if not ok then return nil, "could not read analyzer output: " .. tostring(res) end
+  return res
+end
+
+--- Run the analyzer and wait (blocks REAPER while it runs).
+function core.run_sync(path, mode, target, settings)
+  local cmd, out, log = analyzer_command(path, mode, target, settings)
+  if not cmd then return nil, out end
+  os.execute(cmd .. " > " .. shell_quote(log) .. " 2>&1")
+  local res, err = collect(out, log)
+  os.remove(out); os.remove(log)
+  return res, err
+end
+
+--- Start the analyzer in the background. Poll the returned job with core.poll(job).
+function core.start_async(path, mode, target, settings)
+  local cmd, out, log, done = analyzer_command(path, mode, target, settings)
+  if not cmd then return nil, out end
+  os.execute("( " .. cmd .. " > " .. shell_quote(log) .. " 2>&1; echo $? > " .. shell_quote(done) .. " ) &")
+  return { out = out, log = log, done = done, started = R.time_precise(), mode = mode, target = target }
+end
+
+--- Returns "running", or "done", result, or "error", message.
+function core.poll(job)
+  if not file_exists(job.done) then return "running" end
+  local res, err = collect(job.out, job.log)
+  os.remove(job.out); os.remove(job.log); os.remove(job.done)
+  if res then return "done", res end
+  return "error", err
+end
+
+-------------------------------------------------------------------------- beds and chains
+local function get_meta(item)
+  local ok, s = R.GetSetMediaItemInfo_String(item, "P_EXT:" .. core.EXT, "", false)
+  if ok and s ~= "" then return deserialize(s) end
+end
+
+local function set_meta(item, meta)
+  R.GetSetMediaItemInfo_String(item, "P_EXT:" .. core.EXT, meta and serialize(meta) or "", true)
+end
+
+local function source_file(take)
+  local src = R.GetMediaItemTake_Source(take)
+  local parent = R.GetMediaSourceParent(src)
+  while parent do src = parent; parent = R.GetMediaSourceParent(src) end
+  return R.GetMediaSourceFileName(src, "")
+end
+
+local function new_id()
+  return string.format("%08x%04x", math.floor(R.time_precise() * 1000) % 0xffffffff, math.random(0, 0xffff))
+end
+
+--- Describe the bed an item belongs to: { items, track, start, span, path, chain_id,
+--- settings, built_length, name, error }.
+function core.bed_from_item(item)
+  if not item or not R.ValidatePtr2(0, item, "MediaItem*") then return nil, "no item" end
+  local take = R.GetActiveTake(item)
+  if not take or R.TakeIsMIDI(take) then return nil, "The selected item has no audio take." end
+  local track = R.GetMediaItem_Track(item)
+  local meta = get_meta(item)
+  local items = { item }
+  if meta and meta.id then
+    items = {}
+    for i = 0, R.CountTrackMediaItems(track) - 1 do
+      local it = R.GetTrackMediaItem(track, i)
+      local m = get_meta(it)
+      if m and m.id == meta.id then items[#items + 1] = it end
+    end
+    table.sort(items, function(a, b)
+      return R.GetMediaItemInfo_Value(a, "D_POSITION") < R.GetMediaItemInfo_Value(b, "D_POSITION")
+    end)
+  end
+  local first, last = items[1], items[#items]
+  local start = R.GetMediaItemInfo_Value(first, "D_POSITION")
+  local span = R.GetMediaItemInfo_Value(last, "D_POSITION") + R.GetMediaItemInfo_Value(last, "D_LENGTH") - start
+  local path = source_file(R.GetActiveTake(first))
+  local _, name = R.GetSetMediaItemTakeInfo_String(R.GetActiveTake(first), "P_NAME", "", false)
+  local saved
+  if meta then
+    saved = {}
+    for _, k in ipairs(core.SETTING_KEYS) do saved[k] = meta[k] end
+  end
+  local bed = {
+    items = items, track = track, start = start, span = span, path = path, name = name,
+    chain_id = meta and meta.id or nil, built_length = meta and tonumber(meta.len) or nil,
+    meta = meta, settings = core.copy_settings(saved),
+    target = meta and tonumber(meta.target) or span,
+  }
+  if math.abs(R.GetMediaItemTakeInfo_Value(R.GetActiveTake(first), "D_PLAYRATE") - 1) > 1e-9 then
+    bed.error = "The item's playrate isn't 1.0. Reset it before refitting."
+  elseif path == "" or not file_exists(path) then
+    bed.error = "Can't find the item's source file."
+  end
+  return bed
+end
+
+--- Re-read a bed (its items may have changed). Returns nil if it no longer exists.
+--- Undo/redo recreates items, so a refitted bed is found again by its chain id, not by the
+--- item pointers it had.
+function core.refresh_bed(bed)
+  if bed.chain_id then
+    for i = 0, R.CountMediaItems(0) - 1 do
+      local it = R.GetMediaItem(0, i)
+      local m = get_meta(it)
+      if m and m.id == bed.chain_id then return core.bed_from_item(it) end
+    end
+    return nil
+  end
+  for _, it in ipairs(bed.items) do
+    if R.ValidatePtr2(0, it, "MediaItem*") then return core.bed_from_item(it) end
+  end
+end
+
+local function strip_guids(chunk)
+  return (chunk:gsub("\n%s*I?GUID [^\n]*", ""):gsub("\n%s*IID [^\n]*", ""):gsub("\n%s*<EXT.-\n%s*>", ""))
+end
+
+local function next_group_id()
+  local maxg = 0
+  for i = 0, R.CountMediaItems(0) - 1 do
+    local g = R.GetMediaItemInfo_Value(R.GetMediaItem(0, i), "I_GROUPID")
+    if g > maxg then maxg = g end
+  end
+  return maxg + 1
+end
+
+local function set_fade(it, side, len, shape, dir)
+  R.SetMediaItemInfo_Value(it, "D_FADE" .. side .. "LEN_AUTO", 0)
+  R.SetMediaItemInfo_Value(it, "D_FADE" .. side .. "LEN", len)
+  R.SetMediaItemInfo_Value(it, "D_FADE" .. side .. "DIR", dir)       -- before the shape (see top)
+  R.SetMediaItemInfo_Value(it, "C_FADE" .. side .. "SHAPE", shape)
+end
+
+--- Replace the bed with the segments in `res` (analyzer output). `position` optionally moves
+--- the bed. One undo step. Returns the new items.
+--- The jumps of a fit as "from:to,..." (beats), "none" if it has none.
+function core.jumps_string(res)
+  local t = {}
+  for _, j in ipairs(res and res.jumps or {}) do t[#t + 1] = string.format("%d:%d", j.from_beat, j.to_beat) end
+  return #t > 0 and table.concat(t, ",") or "none"
+end
+
+--- Each cut's rating as "s,o,r" (smooth / ok / rough), "none" if there are no cuts.
+function core.quality_string(res)
+  local t = {}
+  for _, j in ipairs(res and res.jumps or {}) do t[#t + 1] = (j.quality or "ok"):sub(1, 1) end
+  return #t > 0 and table.concat(t, ",") or "none"
+end
+
+--- The bed's own outer fades: read from the items the first time, then kept in the chain's
+--- metadata (so a generated fade for a short length never replaces them).
+local function outer_fades(bed)
+  local m = bed.meta
+  if m and m.fil then
+    return { len = tonumber(m.fil), shape = tonumber(m.fis), dir = tonumber(m.fid) },
+           { len = tonumber(m.fol), shape = tonumber(m.fos), dir = tonumber(m.fod) }
+  end
+  local first, last = bed.items[1], bed.items[#bed.items]
+  return { len = R.GetMediaItemInfo_Value(first, "D_FADEINLEN"),
+      shape = R.GetMediaItemInfo_Value(first, "C_FADEINSHAPE"), dir = R.GetMediaItemInfo_Value(first, "D_FADEINDIR") },
+    { len = R.GetMediaItemInfo_Value(last, "D_FADEOUTLEN"),
+      shape = R.GetMediaItemInfo_Value(last, "C_FADEOUTSHAPE"), dir = R.GetMediaItemInfo_Value(last, "D_FADEOUTDIR") }
+end
+
+--- Source position (seconds into the file) under timeline time `t`, or nil if `t` isn't on
+--- the bed. In a crossfade, the incoming item counts.
+function core.source_time(bed, t)
+  for i = #bed.items, 1, -1 do
+    local it = bed.items[i]
+    local pos = R.GetMediaItemInfo_Value(it, "D_POSITION")
+    if t >= pos - 1e-6 and t <= pos + R.GetMediaItemInfo_Value(it, "D_LENGTH") + 1e-6 then
+      return R.GetMediaItemTakeInfo_Value(R.GetActiveTake(it), "D_STARTOFFS") + (t - pos), i
+    end
+  end
+end
+
+function core.apply(bed, res, settings, position)
+  local first = bed.items[1]
+  local _, chunk = R.GetItemStateChunk(first, "", false)
+  chunk = strip_guids(chunk)
+  local fin, fout = outer_fades(bed)
+  local base = position or bed.start
+  local segs = res.segments
+  local s = core.copy_settings(settings)
+  local meta = { id = bed.chain_id or new_id(), target = string.format("%.6f", res.target_duration),
+    len = string.format("%.6f", res.result_duration),
+    fil = fin.len, fis = fin.shape, fid = fin.dir, fol = fout.len, fos = fout.shape, fod = fout.dir,
+    cur = core.jumps_string(res), q = core.quality_string(res) }
+  for _, k in ipairs(core.SETTING_KEYS) do meta[k] = s[k] end
+
+  R.Undo_BeginBlock2(0)
+  R.PreventUIRefresh(1)
+  local group = next_group_id()
+  local made = {}
+  for i, seg in ipairs(segs) do
+    local it = R.AddMediaItemToTrack(bed.track)
+    R.SetItemStateChunk(it, chunk, false)
+    local tk = R.GetActiveTake(it)
+    R.SetMediaItemInfo_Value(it, "D_POSITION", base + seg.position)
+    R.SetMediaItemInfo_Value(it, "D_LENGTH", seg.length)
+    R.SetMediaItemTakeInfo_Value(tk, "D_STARTOFFS", seg.source_offset)
+    R.SetMediaItemInfo_Value(it, "B_LOOPSRC", 0)
+    R.SetMediaItemInfo_Value(it, "I_GROUPID", #segs > 1 and group or 0)
+    if i == 1 and res.mode == "late" then set_fade(it, "IN", seg.fade_in, 0, 0)       -- short click guard
+    elseif i == 1 then set_fade(it, "IN", math.min(fin.len, seg.length / 2), fin.shape, fin.dir)
+    else set_fade(it, "IN", seg.fade_in, core.FADE_SHAPE_EQUAL_POWER, 0) end
+    if i == #segs and res.mode == "fade" then set_fade(it, "OUT", seg.fade_out, 0, 0) -- musical fade-out
+    elseif i == #segs then set_fade(it, "OUT", math.min(fout.len, seg.length / 2), fout.shape, fout.dir)
+    else set_fade(it, "OUT", seg.fade_out, core.FADE_SHAPE_EQUAL_POWER, 0) end
+    set_meta(it, meta)
+    made[#made + 1] = it
+  end
+  local keep_selected = R.IsMediaItemSelected(first)
+  for _, it in ipairs(bed.items) do
+    if R.ValidatePtr2(0, it, "MediaItem*") then R.DeleteTrackMediaItem(bed.track, it) end
+  end
+  if keep_selected then for _, it in ipairs(made) do R.SetMediaItemSelected(it, true) end end
+  R.PreventUIRefresh(-1)
+  R.UpdateArrange()
+  local what = res.mode == "fade" and "fade-out ending" or res.mode == "late" and "later start"
+    or string.format("%d cut%s", #segs - 1, #segs == 2 and "" or "s")
+  R.Undo_EndBlock2(0, string.format("Reaper Refit: %s, %s", core.fmt_time(res.result_duration), what), -1)
+  return made
+end
+
+--- Put the bed back to one plain item playing the whole source. One undo step.
+function core.restore(bed)
+  local first, last = bed.items[1], bed.items[#bed.items]
+  local src = R.GetMediaItemTake_Source(R.GetActiveTake(first))
+  local src_len = R.GetMediaSourceLength(src)
+  local fin, fout = outer_fades(bed)
+  local fout_len, fout_shape, fout_dir = fout.len, fout.shape, fout.dir
+  R.Undo_BeginBlock2(0)
+  R.PreventUIRefresh(1)
+  for i = #bed.items, 2, -1 do R.DeleteTrackMediaItem(bed.track, bed.items[i]) end
+  R.SetMediaItemInfo_Value(first, "D_LENGTH", src_len)
+  R.SetMediaItemTakeInfo_Value(R.GetActiveTake(first), "D_STARTOFFS", 0)
+  R.SetMediaItemInfo_Value(first, "I_GROUPID", 0)
+  set_fade(first, "IN", fin.len, fin.shape, fin.dir)
+  set_fade(first, "OUT", fout_len, fout_shape, fout_dir)
+  set_meta(first, nil)
+  R.PreventUIRefresh(-1)
+  R.UpdateArrange()
+  R.Undo_EndBlock2(0, "Reaper Refit: restore original", -1)
+  return first
+end
+
+return core
