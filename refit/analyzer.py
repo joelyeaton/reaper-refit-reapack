@@ -41,8 +41,15 @@ import numpy as np
 SR = 22050
 HOP = 512
 AVOID_PENALTY = 2.0     # extra cost for reusing a jump from an earlier version
+# A cut is rated rough if its two sides are far apart (distance, +0.1 if it changes the bar
+# position) or line up poorly across the crossfade (waveform match after alignment); ok
+# between; smooth below both "ok" limits. The search uses the same limits.
+ROUGH_DIST, OK_DIST = 0.55, 0.35
+ROUGH_MATCH, OK_MATCH = 0.3, 0.6
+MATCH_WEIGHT = 1.5      # search cost per unit of waveform match below OK_MATCH
+AUTO_SWAP_TRIES = 3     # re-fits that swap out cuts still rated rough
 LOOP_BARS = 8           # a jump back by at most this many bars repeats what just played ...
-LOOP_PENALTY = 2.0      # ... and doing it twice in a row (a loop) costs this much extra
+LOOP_PENALTY = 2.0      # ... and doing it again (a loop) costs this much extra
 
 
 # --------------------------------------------------------------------------- analysis
@@ -56,6 +63,7 @@ class Analysis:
     beats_per_bar: int
     downbeat_phase: int        # beat index mod bpb that starts a bar
     dist: np.ndarray           # (M, M) per-unit distance, M = N - 1 units
+    match: np.ndarray | None = None   # (M, M) waveform match of each cut p -> b (NaN: not measured)
 
 
 def _load(path: str):
@@ -151,15 +159,78 @@ def analyze(path: str, beats_per_bar: int = 4, verbose: bool = False) -> Analysi
     phase_scores = [float(score[p::beats_per_bar].mean()) for p in range(beats_per_bar)]
     phase = int(np.argmax(phase_scores))
 
+    t1 = time.time()
+    match = match_table(y, sr, beat_times, dist, beats_per_bar, phase)
+
     if verbose:
         print(f"analysis: downbeat phase scores {np.round(phase_scores, 2).tolist()}",
               file=sys.stderr)
         print(f"analysis: {M} beats, {tempo:.1f} BPM, downbeat phase {phase}, "
-              f"{time.time() - t0:.1f}s", file=sys.stderr)
-    return Analysis(path, duration, tempo, beat_times, beats_per_bar, phase, dist)
+              f"{time.time() - t0:.1f}s (waveform match {time.time() - t1:.1f}s)", file=sys.stderr)
+    return Analysis(path, duration, tempo, beat_times, beats_per_bar, phase, dist, match)
 
 
-ANALYSIS_VERSION = 2
+MATCH_MAX_DIST = 1.0      # cuts measured for waveform match: context distance up to this
+MAX_SHIFT = 0.03          # alignment search, seconds either way
+
+
+def default_xfade(beat_times: np.ndarray) -> float:
+    """The crossfade length: about one beat, kept inside 0.3-0.6 s."""
+    return float(np.clip(np.median(np.diff(beat_times)), 0.3, 0.6))
+
+
+def match_table(y: np.ndarray, sr: int, beat_times: np.ndarray, dist: np.ndarray,
+                beats_per_bar: int, phase: int, xfade: float | None = None) -> np.ndarray:
+    """How well each plausible cut p -> b will line up across its crossfade: the best
+    normalised cross-correlation within +-MAX_SHIFT between the audio before beat p (what the
+    crossfade fades out) and the audio before beat b (what it fades in), as align_edits
+    measures it after a fit. Measured for cuts the search can use (same bar position, or
+    landing on a bar line) whose context distance is at most MATCH_MAX_DIST; NaN elsewhere."""
+    from scipy import fft
+    M = len(beat_times) - 1
+    if xfade is None:
+        xfade = default_xfade(beat_times)
+    n = int(round(xfade * sr))
+    ms = int(round(MAX_SHIFT * sr))
+    L = 1 << int(math.ceil(math.log2(n + 2 * ms)))        # long enough not to wrap
+    P, B = np.meshgrid(np.arange(M), np.arange(M), indexing="ij")
+    usable = ((P - B) % beats_per_bar == 0) | ((B - phase) % beats_per_bar == 0)
+    pairs = np.argwhere(usable & (P != B) & (context_distance(dist, 2, 2) <= MATCH_MAX_DIST))
+    out = np.full((M, M), np.nan, dtype=np.float16)
+    if pairs.size == 0:
+        return out
+
+    def windows(starts, length):
+        w = np.zeros((len(starts), length), dtype=np.float32)
+        for i, s0 in enumerate(starts):
+            lo, hi = max(0, s0), min(y.size, s0 + length)
+            if hi > lo:
+                w[i, lo - s0:hi - s0] = y[lo:hi]
+        return w
+
+    start = np.round((beat_times[:M] - xfade) * sr).astype(np.int64)
+    ps, pi = np.unique(pairs[:, 0], return_inverse=True)
+    bs, bi = np.unique(pairs[:, 1], return_inverse=True)
+    o = windows(start[ps], n)
+    o_spec = np.conj(fft.rfft(o, L, axis=1, workers=-1))
+    o_norm = np.linalg.norm(o, axis=1) + 1e-9
+    del o
+    inc = windows(start[bs] - ms, n + 2 * ms)
+    i_spec = fft.rfft(inc, L, axis=1, workers=-1)
+    e = np.concatenate([np.zeros((len(bs), 1)), np.cumsum(inc.astype(np.float64) ** 2, axis=1)], axis=1)
+    i_norm = (np.sqrt(np.maximum(e[:, n:n + 2 * ms + 1] - e[:, :2 * ms + 1], 0.0)) + 1e-9).astype(np.float32)
+    del inc, e
+    best = np.empty(len(pairs), dtype=np.float32)
+    chunk = max(1, (64 << 20) // (8 * L))                   # about 64 MB of spectra at a time
+    for c0 in range(0, len(pairs), chunk):
+        a, b = pi[c0:c0 + chunk], bi[c0:c0 + chunk]
+        corr = fft.irfft(i_spec[b] * o_spec[a], L, axis=1, workers=-1)[:, :2 * ms + 1]
+        best[c0:c0 + chunk] = (corr / (i_norm[b] * o_norm[a, None])).max(axis=1)
+    out[pairs[:, 0], pairs[:, 1]] = best
+    return out
+
+
+ANALYSIS_VERSION = 3
 LINEAR_XFADE_CORR = 0.4   # aligned edits at least this correlated get a linear crossfade
 
 
@@ -185,7 +256,7 @@ def analyze_cached(path: str, beats_per_bar: int = 4, verbose: bool = False) -> 
             if verbose:
                 print("analysis: cached", file=sys.stderr)
             return Analysis(path, float(z["duration"]), float(z["tempo"]), z["beat_times"],
-                            beats_per_bar, int(z["phase"]), z["dist"])
+                            beats_per_bar, int(z["phase"]), z["dist"], z["match"])
         except Exception:
             pass
     a = analyze(path, beats_per_bar, verbose)
@@ -193,7 +264,8 @@ def analyze_cached(path: str, beats_per_bar: int = 4, verbose: bool = False) -> 
         os.makedirs(cdir, exist_ok=True)
         tmp = cfile + ".tmp.npz"
         np.savez_compressed(tmp, duration=a.duration, tempo=a.tempo, beat_times=a.beat_times,
-                            phase=a.downbeat_phase, dist=a.dist.astype(np.float32))
+                            phase=a.downbeat_phase, dist=a.dist.astype(np.float32),
+                            match=a.match)
         os.replace(tmp, cfile)
         _prune_cache(cdir)
     except OSError:
@@ -242,6 +314,7 @@ class Plan:
     runs: list[tuple[int, int]]           # contiguous unit runs [start, end)
     jumps: list[dict] = field(default_factory=list)
     cost: float = 0.0
+    clean_length: float | None = None     # nearest length the search found with no rough cut
 
 
 def protected_span(a: Analysis, intro: float, outro: float):
@@ -273,7 +346,10 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
                 max_cuts: int = 6, section_bars: float | None = None,
                 avoid: list[tuple[int, int]] | None = None,
                 keep: tuple[float, float] | None = None,
+                exclude: list[tuple[int, int]] | None = None,
                 verbose: bool = False) -> Plan:
+    """exclude: cuts (from_beat, to_beat) that came out rough after alignment in an earlier
+    try; they no longer count as clean and cost extra."""
     bt = a.beat_times
     M = len(bt) - 1
     bpb = a.beats_per_bar
@@ -306,13 +382,19 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
     same_pos = (P - B) % bpb == 0                 # keeps the bar position (meter intact)
     p_on_bar = (P - a.downbeat_phase) % bpb == 0
     b_on_bar = (B - a.downbeat_phase) % bpb == 0
-    cost = D + offbar_penalty * ~p_on_bar
+    # Waveform match across the crossfade (measured in analysis): cuts that will line up badly
+    # cost more, and "clean" cuts are those the rating won't call rough.
+    match = (a.match.astype(np.float64) if a.match is not None and a.match.shape == D.shape
+             else np.full(D.shape, np.nan))
+    match_cost = MATCH_WEIGHT * np.clip(OK_MATCH - np.nan_to_num(match, nan=ROUGH_MATCH), 0.0, None)
+    clean = (D + 0.1 * ~same_pos <= ROUGH_DIST) & (match >= ROUGH_MATCH)
+    cost = D + offbar_penalty * ~p_on_bar + match_cost
     ok = inside & same_pos
     if snap == "beat":
         # "drop/add a beat": leave mid-bar, land on a bar line. Lets the length change by
         # single beats; penalised so it is only used when the target needs it.
         shift = inside & ~same_pos & b_on_bar
-        cost = np.where(shift, D + meter_penalty, cost)
+        cost = np.where(shift, D + meter_penalty + match_cost, cost)
         ok |= shift
     if keep is not None:
         # The kept part plays whole: no edit may leave or land inside it, and no forward jump
@@ -331,6 +413,10 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
             b = p + (b0 - p0)
             if 0 <= b < M:
                 pen[p, b] = AVOID_PENALTY
+    for p0, b0 in (exclude or []):
+        if 0 <= p0 < M and 0 <= b0 < M:
+            clean[p0, b0] = False
+            pen[p0, b0] += AVOID_PENALTY
     # Layers to search around the estimate. Beat lengths drift, so over a long target the
     # median-based estimate can be off by more than a bar: widen in proportion.
     window = 2 * bpb + int(math.ceil(0.03 * t_exact))
@@ -350,33 +436,46 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
         need = int(math.ceil(max(0.0, t_exact - M) / gain))
         K = min(64, max(K, need + 2))
     tolerance = median_unit if snap == "beat" else median_unit * bpb
-    # Loops. Two short jumps back in a row (land, play a bar or two, jump back to the same
-    # spot) cost extra in the search; and a path that plays some passage more often than the
-    # length needs, plus one repeat, ranks after those that don't. Without these, a high cut
-    # count (short sections) is cheapest as one short loop played over and over.
+    # Loops. A short jump back after another one (land, play a bar or two, jump back to the
+    # same spot), with only short jumps forward between them, costs extra in the search; and
+    # a path that plays some passage more often than the length needs, plus one repeat, ranks
+    # after those that don't. Without these, a high cut count (short sections) is cheapest
+    # as one short loop played over and over.
     max_plays = 2 + int(math.ceil(max(0.0, t_exact - M) / max(1, hi_p - lo_p)))
 
     def duration_of(runs):
         return head + tail + sum(float(unit[s:e].sum()) for s, e in runs)
 
-    for thr in sorted({max_cost, max_cost * 1.3, max_cost * 1.7, max_cost * 2.5, 1e9}):
-        ep, eb = np.nonzero(ok & (cost <= thr))
+    # First only clean cuts. If no clean path reaches the length, remember the nearest length
+    # one does reach, then allow the rest, more and more loosely.
+    loose = sorted({max_cost, max_cost * 1.3, max_cost * 1.7, max_cost * 2.5, 1e9})
+    tiers = [(True, max_cost)] + [(False, t) for t in loose]
+    clean_length = None
+    for only_clean, thr in tiers:
+        ep, eb = np.nonzero(ok & (cost <= thr) & (clean if only_clean else True))
         ec = cost[ep, eb] + pen[ep, eb]
-        short_back = (eb < ep) & (ep - eb <= LOOP_BARS * bpb)
-        plan = _layered_dp(M, R, K, T_hi, ep, eb, ec, short_back, jump_penalty, duration_of,
-                           target, tolerance, lo=max(1, int(t_exact) - window), cuts=cuts,
-                           prefer=prefer, max_plays=max_plays)
+        near_jump = np.abs(ep - eb) <= LOOP_BARS * bpb
+        kind = np.where(near_jump & (eb < ep), 1, np.where(near_jump, 2, 0))
+        plan, closest = _layered_dp(M, R, K, T_hi, ep, eb, ec, kind, jump_penalty,
+                                    duration_of, target, tolerance,
+                                    lo=max(1, int(t_exact) - window), cuts=cuts, prefer=prefer,
+                                    max_plays=max_plays)
+        if only_clean:
+            clean_length = closest
         if plan is not None and (cuts is None or len(plan.runs) - 1 == cuts or thr >= 1e9):
+            plan.clean_length = None if only_clean else clean_length
             if verbose:
-                print(f"search: {ep.size} candidate jumps at distance <= {thr:.2f}, "
-                      f"{len(plan.runs) - 1} cut(s)", file=sys.stderr)
+                print(f"search: {ep.size} candidate {'clean ' if only_clean else ''}jumps at "
+                      f"cost <= {thr:.2f}, {len(plan.runs) - 1} cut(s)", file=sys.stderr)
             for p, b in zip([r[1] for r in plan.runs[:-1]], [r[0] for r in plan.runs[1:]], strict=True):
                 plan.jumps.append({"from_beat": int(p), "to_beat": int(b),
                                    "from_time": round(float(bt[p]), 4),
                                    "to_time": round(float(bt[b]), 4),
                                    "distance": round(float(D[p, b]), 4),
                                    "on_bar": bool(p_on_bar[p, b]),
-                                   "keeps_meter": bool(same_pos[p, b])})
+                                   "keeps_meter": bool(same_pos[p, b]),
+                                   "match_estimate": (None if np.isnan(match[p, b])
+                                                      else round(float(match[p, b]), 3))})
             return plan
     if keep is not None:
         raise SystemExit("error: can't keep that part at this length; try a longer length or "
@@ -398,8 +497,9 @@ def _dp_kernel():
     from numba import njit
 
     @njit(cache=True, nogil=True)
-    def kernel(M, R, K, T_hi, lo, adj_ptr, adj_b, adj_c, adj_sb, loop_pen):
-        # State (k, p, r, f); f = 1 when the last jump was a short jump back (adj_sb).
+    def kernel(M, R, K, T_hi, lo, adj_ptr, adj_b, adj_c, adj_kind, loop_pen):
+        # State (k, p, r, f); f = 1 after a short jump back (adj_kind 1), kept through short
+        # jumps forward (2), cleared by a long jump (0).
         # back[t, k, p, r, f]: how that state was reached at layer t.
         #   -1: played unit p-1 from (k, p-1, r-1, f)   -2: played it from (k, p-1, R, f)
         #   >= 0: jumped from (k-1, code % (M+1), R, code // (M+1))   -3: unreachable
@@ -441,9 +541,10 @@ def _dp_kernel():
                             continue
                         for e in range(adj_ptr[p], adj_ptr[p + 1]):
                             tgt = adj_b[e] + 1
-                            g = adj_sb[e]
+                            kd = adj_kind[e]
+                            g = 1 if kd == 1 else (f if kd == 2 else 0)
                             v = v0 + adj_c[e]
-                            if f == 1 and g == 1:
+                            if f == 1 and kd == 1:
                                 v += loop_pen
                             if v < nxt[k + 1, tgt, 1, g]:
                                 nxt[k + 1, tgt, 1, g] = v
@@ -470,30 +571,37 @@ def _dp_kernel():
     return kernel
 
 
-def _layered_dp(M, R, K, T_hi, ep, eb, ec, short_back, lam, duration_of, target, tolerance, lo,
+def _layered_dp(M, R, K, T_hi, ep, eb, ec, kind, lam, duration_of, target, tolerance, lo,
                 cuts=None, prefer=None, max_plays=None):
     """DAG layered by units played. State (k, p, r, f): k cuts so far, next unit to play is p
-    (p == M: done), r = units since the last cut (capped at R), f = the last cut was a short
-    jump back. Step: play p -> (k, p+1, r+1); or, if r == R and k < K-1, play b instead of p
-    -> (k+1, b+1, 1) at cost c(p, b), plus LOOP_PENALTY for a short jump back after another.
+    (p == M: done), r = units since the last cut (capped at R), f = since the last long cut
+    there has been a short jump back. Step: play p -> (k, p+1, r+1); or, if r == R and
+    k < K-1, play b instead of p -> (k+1, b+1, 1) at cost c(p, b), plus LOOP_PENALTY for a
+    short jump back while f is set. kind per edge: 0 long, 1 short back, 2 short forward
+    (keeps f).
 
     Tracking k gives the cheapest path for every cut count at once. Every layer t in
     [lo, T_hi] that can finish yields candidates; within `tolerance` of the target, anything
     inside half of it counts as "nearest". cuts=None picks the lowest lam*k + distance;
     cuts=N picks exactly N cuts if possible, else the nearest count that works. With
-    max_plays, paths that play some unit more often than that rank after the others (the cut
-    count still comes first when it's given)."""
+    max_plays, paths that play some unit more often than that rank after the others, even
+    nearer ones (the cut count still comes first when it's given). Returns (plan or None,
+    closest): closest is the length of the candidate nearest the target, inside the
+    tolerance or not (None if none)."""
     order = np.lexsort((eb, ep))                 # adjacency by departure unit, then landing
-    ep, eb, ec, sb = ep[order], eb[order], ec[order], short_back[order]
+    ep, eb, ec, kd = ep[order], eb[order], ec[order], kind[order]
     adj_ptr = np.searchsorted(ep, np.arange(M + 1)).astype(np.int64)
     back, fin_c, fin_r, fin_f = _dp_kernel()(M, R, K, T_hi, lo, adj_ptr, eb.astype(np.int64),
-                                             ec.astype(np.float64), sb.astype(np.int64),
+                                             ec.astype(np.float64), kd.astype(np.int64),
                                              float(LOOP_PENALTY))
-    best = None
+    best = closest = None
     for t, k in zip(*np.nonzero(np.isfinite(fin_c)), strict=True):
         c = float(fin_c[t, k])
         runs = _backtrack(back, int(t), int(k), M, R, int(fin_r[t, k]), int(fin_f[t, k]))
-        err = abs(duration_of(runs) - target)
+        dur = duration_of(runs)
+        err = abs(dur - target)
+        if closest is None or err < abs(closest - target):
+            closest = dur
         if err > tolerance:
             continue
         over = 0
@@ -503,17 +611,19 @@ def _layered_dp(M, R, K, T_hi, ep, eb, ec, short_back, lam, duration_of, target,
                 plays[s:e] += 1
             over = max(0, int(plays.max()) - max_plays)
         near = 0 if err <= tolerance / 2 else 1   # within half a beat = nearest; else next
+        # A loop (a passage played more than max_plays times) is worse than landing within
+        # a beat rather than half a beat of the target.
         if cuts is not None:
-            key = (abs(k - cuts), near, over, c)
+            key = (abs(k - cuts), over, near, c)
         elif prefer is not None:
-            key = (near, over, abs(k - prefer), c)
+            key = (over, near, abs(k - prefer), c)
         else:
-            key = (near, over, lam * k + c)
+            key = (over, near, lam * k + c)
         if best is None or key < best[0]:
             best = (key, runs, c)
     if best is None:
-        return None
-    return Plan(runs=best[1], cost=best[2])
+        return None, closest
+    return Plan(runs=best[1], cost=best[2]), closest
 
 
 def _backtrack(back, t_end, k_end, M, R, r_end, f_end=0):
@@ -638,10 +748,12 @@ def rate_cuts(jumps: list[dict], segs: list[dict]) -> None:
     for k, j in enumerate(jumps):
         corr = segs[k + 1].get("align_correlation") if k + 1 < len(segs) else None
         j["correlation"] = corr
+        if corr is None:                      # not aligned (--no-align): use the estimate
+            corr = j.get("match_estimate")
         d = j["distance"] + (0.0 if j["keeps_meter"] else 0.1)
-        if d > 0.55 or (corr is not None and corr < 0.3):
+        if d > ROUGH_DIST or (corr is not None and corr < ROUGH_MATCH):
             j["quality"] = "rough"
-        elif d > 0.35 or (corr is not None and corr < 0.6):
+        elif d > OK_DIST or (corr is not None and corr < OK_MATCH):
             j["quality"] = "ok"
         else:
             j["quality"] = "smooth"
@@ -696,8 +808,8 @@ def refit(path: str, target: float, *, beats_per_bar=4, intro=None, outro=None, 
     bar = beat * beats_per_bar
     intro = 2 * bar if intro is None else intro
     outro = 2 * bar if outro is None else outro
-    if xfade is None:   # about one beat, kept inside 0.3-0.6 s
-        xfade = float(np.clip(bar / beats_per_bar, 0.3, 0.6))
+    if xfade is None:
+        xfade = default_xfade(a.beat_times)
     _, _, min_len = protected_span(a, intro, outro)
     mode = "fit"
     if short in ("fade", "late") and target < min_len - beat / 2:
@@ -705,16 +817,47 @@ def refit(path: str, target: float, *, beats_per_bar=4, intro=None, outro=None, 
         plan = Plan(runs=[])
         segs = short_segments(a, target, short)
     else:
-        plan = search_path(a, target, intro=intro, outro=outro, min_run_bars=min_run_bars,
-                           max_cost=max_cost, jump_penalty=jump_penalty,
-                           offbar_penalty=offbar_penalty, meter_penalty=meter_penalty,
-                           snap=snap, context=context, cuts=cuts, max_cuts=max_cuts,
-                           section_bars=section_bars, avoid=avoid, keep=keep, verbose=verbose)
-        segs = build_segments(a, plan, xfade, align)
-        if phase_align and len(segs) > 1:
-            align_edits(path, segs, a.duration)
-        rate_cuts(plan.jumps, segs)
+        def fit(exclude):
+            p = search_path(a, target, intro=intro, outro=outro, min_run_bars=min_run_bars,
+                            max_cost=max_cost, jump_penalty=jump_penalty,
+                            offbar_penalty=offbar_penalty, meter_penalty=meter_penalty,
+                            snap=snap, context=context, cuts=cuts, max_cuts=max_cuts,
+                            section_bars=section_bars, avoid=avoid, keep=keep,
+                            exclude=exclude, verbose=verbose)
+            sg = build_segments(a, p, xfade, align)
+            if phase_align and len(sg) > 1:
+                align_edits(path, sg, a.duration)
+            rate_cuts(p.jumps, sg)
+            return p, sg
+
+        def grade(p):                            # fewer rough cuts, then fewer "ok" ones
+            q = [j["quality"] for j in p.jumps]
+            return (q.count("rough"), q.count("ok"))
+
+        plan, segs = fit([])
+        # Cuts still rated rough (no clean path reached this length, or alignment shifted an
+        # edit so it lines up worse than measured): rule them out and fit again, keeping the
+        # best version.
+        cur, excluded = plan, []
+        for _ in range(AUTO_SWAP_TRIES):
+            rough = [(j["from_beat"], j["to_beat"]) for j in cur.jumps if j["quality"] == "rough"]
+            if not rough:
+                break
+            excluded += rough
+            try:
+                cur, s2 = fit(excluded)
+            except SystemExit:
+                break
+            if grade(cur) < grade(plan):
+                plan, segs = cur, s2
+        if verbose and excluded:
+            print(f"auto-swap: {grade(plan)[0]} rough cut(s) left", file=sys.stderr)
     actual = sum(s["length"] for s in segs) - sum(s["crossfade"] for s in segs)
+    rough_left = sum(j["quality"] == "rough" for j in plan.jumps)
+    clean_length = None
+    if rough_left and cuts is None and plan.clean_length is not None \
+            and abs(plan.clean_length - target) > beat / 2:
+        clean_length = round(float(plan.clean_length), 3)
     return {
         "tool": "reaper-refit",
         "version": 1,
@@ -739,6 +882,8 @@ def refit(path: str, target: float, *, beats_per_bar=4, intro=None, outro=None, 
         "keep": list(keep) if keep and mode == "fit" else None,
         "avoided": len(avoid or []),
         "jumps": plan.jumps,
+        "rough_cuts": rough_left,
+        "clean_length": clean_length,      # nearest length with no rough cut, when this has some
         "segments": segs,
     }
 

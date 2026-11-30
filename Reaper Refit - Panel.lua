@@ -159,6 +159,13 @@ local function settings_changed()
   if S.bed then request_fit(S.target) end
 end
 
+--- Re-fit to the nearest length the analyzer found with no rough join.
+local function use_clean_length()
+  local t = S.result and S.result.clean_length
+  if not t then return end
+  first_version(); set_target(t); request_fit(S.target)
+end
+
 --- "Try another version": avoid the jumps of every version so far.
 local fit_under_selected                     -- defined with the selection helpers below
 
@@ -663,6 +670,13 @@ local function frame()
       ImGui.TextWrapped(ctx, table.concat(details, " · "))
       ImGui.PopStyleColor(ctx)
     end
+    -- no clean path reaches this length: offer the nearest one that has no rough join
+    if rough > 0 and res.clean_length then
+      if ImGui.Button(ctx, string.format("Use %s: no rough joins", fmt(res.clean_length))) then
+        use_clean_length()
+      end
+      help("The nearest length where every join is a good match. It moves the bed's end.")
+    end
   elseif bed.chain_id then
     ImGui.Text(ctx, string.format("%s · %d cut%s", fmt(bed.span), #bed.items - 1, #bed.items == 2 and "" or "s"))
   else
@@ -755,7 +769,7 @@ local function loop()
     REAPER_REFIT_PANEL_HOOK(S, { request_fit = request_fit, set_target = set_target, core = core,
       try_another = try_another, settings_changed = settings_changed, first_version = first_version,
       swap_cut = swap_cut, cut_info = cut_info, fit_under_selected = fit_under_selected,
-      start_setup = start_setup })
+      start_setup = start_setup, use_clean_length = use_clean_length })
   end
   if open and not S.quit then R.defer(loop) end
 end

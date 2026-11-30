@@ -77,6 +77,17 @@ local function main(quiet)
   end
   if not made then R.MB(tostring(res), TITLE .. " – error", 0); return end
   if quiet then return made, res end
+  if res.rough_cuts and res.rough_cuts > 0 and res.clean_length then
+    local n = res.rough_cuts
+    local yes = R.MB(string.format("At this length %d join%s a rough match. %s has none.\n\n"
+      .. "Fit to %s instead?", n, n == 1 and " is" or "s are", core.fmt_time(res.clean_length),
+      core.fmt_time(res.clean_length)), TITLE, 4)
+    if yes == 6 then
+      target = res.clean_length
+      made, res = fit(item, target, settings, position)
+      if not made then R.MB(tostring(res), TITLE .. " – error", 0); return end
+    end
+  end
   R.ShowConsoleMsg(string.format("%s: %s -> %s (target %s, %+.3fs), %s, %.0f BPM\n", TITLE,
     core.fmt_time(res.source_duration), core.fmt_time(res.result_duration), core.fmt_time(target),
     res.result_duration - target, res.mode == "fade" and "fade-out ending" or res.mode == "late"

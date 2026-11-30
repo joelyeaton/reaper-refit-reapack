@@ -40,8 +40,9 @@ Open **Reaper Refit - Panel** from the Actions list and select a music item.
   shorter stretches for more variety.
 - Make a time selection over part of the bed and click **Keep the selected part** to make
   that part always play whole.
-- Under **Result**, a dot marks each cut: green is smooth, amber is OK, red is rough. Click a
-  dot to swap in the next-best cut there.
+- Under **Result**, a dot marks each cut: green is smooth, amber is OK, red is rough. Fits
+  avoid rough cuts by themselves; when a length can't be done without one, the panel offers
+  the nearest length that can. Click a dot to swap in the next-best cut there.
 - Drag the right edge of a refitted bed to a new length, and it re-fits when you let go.
 - For lengths shorter than the bed's intro and ending together, the panel asks whether to
   fade out the end or start later on a bar line.
