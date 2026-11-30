@@ -358,7 +358,10 @@ function core.run_of(items, item)
     local group = R.GetMediaItemInfo_Value(it, "I_GROUPID")
     local m = get_meta(it)
     local seg = m and tonumber(m.seg)
-    if not run or pos > prev_end + 0.01 or group ~= prev_group
+    -- the next piece number continues a run across a gap: shortening a grouped bed by its
+    -- right edge shrinks every piece, which leaves gaps between them
+    local next_piece = seg and prev_seg and seg == prev_seg + 1
+    if not run or (pos > prev_end + 0.01 and not next_piece) or group ~= prev_group
         or (seg and prev_seg and seg < prev_seg) then
       run = {}; runs[#runs + 1] = run
       prev_end = -math.huge
@@ -422,18 +425,34 @@ function core.bed_from_item(item)
   return bed
 end
 
---- True if `bed` differs from `before` (an earlier reading of it) only in its last piece's
---- length: its right edge was dragged. A ripple edit that moved pieces, a trim of an earlier
---- piece or a move of the whole bed is something else.
-function core.only_end_moved(before, bed)
+--- If `bed`'s right edge was dragged since `before` (an earlier reading of it), the length
+--- the user dragged it to; otherwise nil. A drag moves no piece and changes the last piece's
+--- length. With item grouping on (REAPER's default) it changes every piece's length by the
+--- same amount, except pieces REAPER stops at its smallest length when shortening, so the
+--- smallest change is the drag. A ripple edit that moved pieces, a move of the whole bed, or
+--- a trim of an earlier piece alone is something else.
+function core.end_drag(before, bed)
   local a, b = before and before.shape, bed and bed.shape
-  if not a or not b or #a ~= #b or #b == 0 then return false end
-  local eps = 1e-6
-  for i = 1, #b do
-    if math.abs(a[i][1] - b[i][1]) > eps then return false end
-    if i < #b and math.abs(a[i][2] - b[i][2]) > eps then return false end
+  if not a or not b or #a ~= #b or #b == 0 then return nil end
+  local eps, n = 1e-6, #b
+  for i = 1, n do
+    if math.abs(a[i][1] - b[i][1]) > eps then return nil end
   end
-  return math.abs(a[#b][2] - b[#b][2]) > eps
+  local delta = b[n][2] - a[n][2]
+  if math.abs(delta) <= eps then return nil end
+  local others = false
+  for i = 1, n - 1 do
+    if math.abs(b[i][2] - a[i][2]) > eps then others = true end
+  end
+  if others then
+    for i = 1, n do delta = math.min(delta, b[i][2] - a[i][2]) end
+    for i = 1, n do       -- every piece moved by the drag, or stopped at REAPER's smallest length
+      if math.abs(b[i][2] - a[i][2] - delta) > 1e-4 and b[i][2] > 0.05 then return nil end
+    end
+  end
+  local span = a[n][1] + a[n][2] - a[1][1] + delta
+  if span <= 0.05 then return nil end
+  return span
 end
 
 --- Re-read a bed (its items may have changed). Returns nil if it no longer exists.
@@ -603,8 +622,13 @@ end
 --- puts back. Kept in the chain's metadata like the outer fades.
 local function original_trim(bed)
   local m = bed.meta
-  if m and tonumber(m.olen) then return tonumber(m.ofs) or 0, tonumber(m.olen) end
   local first = bed.items[1]
+  if m and tonumber(m.olen) then return tonumber(m.ofs) or 0, tonumber(m.olen) end
+  if m then
+    -- a chain from before 0.6.0: its trim wasn't kept, and its first piece is just a piece.
+    -- Restore used to give the whole file, so keep that.
+    return 0, R.GetMediaSourceLength(R.GetMediaItemTake_Source(R.GetActiveTake(first)))
+  end
   return R.GetMediaItemTakeInfo_Value(R.GetActiveTake(first), "D_STARTOFFS"),
     R.GetMediaItemInfo_Value(first, "D_LENGTH")
 end
@@ -693,13 +717,10 @@ end
 
 --- Put the bed back to one plain item, trimmed as it was before its first refit. One undo step.
 function core.restore(bed)
-  local first, last = bed.items[1], bed.items[#bed.items]
-  local src = R.GetMediaItemTake_Source(R.GetActiveTake(first))
-  local src_len = R.GetMediaSourceLength(src)
+  local first = bed.items[1]
   local fin, fout = outer_fades(bed)
   local fout_len, fout_shape, fout_dir = fout.len, fout.shape, fout.dir
   local ofs, olen = original_trim(bed)
-  if not (bed.meta and tonumber(bed.meta.olen)) then ofs, olen = 0, src_len end  -- older chains
   R.Undo_BeginBlock2(0)
   R.PreventUIRefresh(1)
   for i = #bed.items, 2, -1 do R.DeleteTrackMediaItem(bed.track, bed.items[i]) end

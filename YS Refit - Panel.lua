@@ -11,6 +11,9 @@
 
 local R = reaper
 local TITLE = "YS Refit"
+-- The window's title bar. After "###" is ImGui's id for the window, unchanged, so the saved
+-- size and dock spot carry over.
+local WINDOW_TITLE = "Reaper Refit by Yeaton Studios###YS Refit"
 
 if not R.ImGui_GetBuiltinPath then
   R.MB("The YS Refit panel needs the free ReaImGui extension.\n\n" ..
@@ -72,20 +75,61 @@ R.atexit(function()
 end)
 -- Two text sizes: BODY for labels and notes, CTRL for every control (the length field, all
 -- buttons, the slider), so all controls share one text size and one height.
-local BODY = ImGui.CreateFont("sans-serif", 14)
-local CTRL = ImGui.CreateFont("sans-serif", 17)
+local BODY = ImGui.CreateFont("sans-serif", 13)
+local CTRL = ImGui.CreateFont("sans-serif", 14)
 ImGui.Attach(ctx, BODY)
 ImGui.Attach(ctx, CTRL)
 
-local PAD_X, PAD_Y = 8, 5                 -- frame padding
+local PAD_X, PAD_Y = 8, 6                 -- frame padding
 local SPACING = 6                         -- between items on a row and between rows
 local GAP = 4                             -- extra space before each section
-local ROW_H, SQ = 28, 42                  -- control height and small-button width (set per frame)
+local ROW_H, SQ = 26, 40                  -- control height and small-button width (set per frame)
 
---- A button in the control font, ROW_H tall, label centred.
-local function button(label, w)
+-- Colours (0xRRGGBBAA). Blue is kept for the main action (Go, and the other buttons that fit
+-- the bed: time selection, under the speech, the clean length) and for ticks. Everything
+-- else is a quiet grey, so the next step stands out.
+local ACCENT, ACCENT_HOVER, ACCENT_ACTIVE = 0x2F6FD6FF, 0x3F80E6FF, 0x285FBBFF
+local THEME = {
+  { ImGui.Col_Button, 0x2C3038FF }, { ImGui.Col_ButtonHovered, 0x383D47FF }, { ImGui.Col_ButtonActive, 0x434A56FF },
+  { ImGui.Col_FrameBg, 0x1B1E23FF }, { ImGui.Col_FrameBgHovered, 0x22262CFF }, { ImGui.Col_FrameBgActive, 0x272C33FF },
+  { ImGui.Col_Border, 0x3C424CFF },
+  { ImGui.Col_SliderGrab, 0x5A6272FF }, { ImGui.Col_SliderGrabActive, 0x6E7788FF },
+  { ImGui.Col_CheckMark, 0x6A9CF0FF },
+  { ImGui.Col_Header, 0x2C3038FF }, { ImGui.Col_HeaderHovered, 0x383D47FF }, { ImGui.Col_HeaderActive, 0x434A56FF },
+  { ImGui.Col_TextSelectedBg, 0x2F6FD680 },
+}
+
+--- Draw `label` in the middle of the last item. ImGui centres the text's line box, and this
+--- font's capitals sit low in it, so they're lifted to look centred.
+local function centred_label(label)
+  local x1, y1 = ImGui.GetItemRectMin(ctx)
+  local x2, y2 = ImGui.GetItemRectMax(ctx)
+  local tw, th = ImGui.CalcTextSize(ctx, label)
+  local lift = math.floor(ImGui.GetFontSize(ctx) * 0.08 + 0.5) / 2     -- about 4% of the size
+  local dl = ImGui.GetWindowDrawList(ctx)
+  ImGui.DrawList_PushClipRect(dl, x1, y1, x2, y2, true)
+  ImGui.DrawList_AddText(dl, math.floor(x1 + (x2 - x1 - tw) / 2 + 0.5), y1 + (y2 - y1 - th) / 2 - lift,
+    ImGui.GetColor(ctx, ImGui.Col_Text), label)
+  ImGui.DrawList_PopClipRect(dl)
+end
+
+local function push_primary()
+  ImGui.PushStyleColor(ctx, ImGui.Col_Button, ACCENT)
+  ImGui.PushStyleColor(ctx, ImGui.Col_ButtonHovered, ACCENT_HOVER)
+  ImGui.PushStyleColor(ctx, ImGui.Col_ButtonActive, ACCENT_ACTIVE)
+  ImGui.PushStyleColor(ctx, ImGui.Col_Border, ACCENT)
+  ImGui.PushStyleColor(ctx, ImGui.Col_Text, 0xFFFFFFFF)
+end
+
+--- A button in the control font, ROW_H tall, label centred. `w` 0 or nil fits the label, -1
+--- fills the row. `primary` makes it blue: the main thing to do.
+local function button(label, w, primary)
   ImGui.PushFont(ctx, CTRL)
-  local pressed = ImGui.Button(ctx, label, w, ROW_H)
+  if not w or w == 0 then w = select(1, ImGui.CalcTextSize(ctx, label)) + 3 * PAD_X end
+  if primary then push_primary() end
+  local pressed = ImGui.Button(ctx, "##" .. label, w, ROW_H)
+  centred_label(label)
+  if primary then ImGui.PopStyleColor(ctx, 5) end
   ImGui.PopFont(ctx)
   return pressed
 end
@@ -322,11 +366,11 @@ local function watch_project()
       local user_edit = R.Undo_CanRedo2(0) == nil and not (last_undo:find("^YS Refit") or last_undo:find("^Reaper Refit"))
       -- only a drag of the bed's right edge: a ripple edit elsewhere that moves the bed's
       -- pieces (and so changes its length) leaves it alone
-      if S.follow_drag and user_edit and bed.chain_id and bed.built_length
-          and core.only_end_moved(before, bed)
-          and math.abs(bed.span - bed.built_length) > 0.005 then
-        set_target(bed.span)
-        request_fit(bed.span)
+      local dragged = S.follow_drag and user_edit and bed.chain_id and bed.built_length
+        and core.end_drag(before, bed)
+      if dragged and math.abs(dragged - bed.built_length) > 0.005 then
+        set_target(dragged)
+        request_fit(dragged)
       end
     end
   end
@@ -436,13 +480,27 @@ local function reset_button(id, w)
   local x2, y2 = ImGui.GetItemRectMax(ctx)
   local dl = ImGui.GetWindowDrawList(ctx)
   local col = ImGui.GetColor(ctx, ImGui.Col_Text)
-  local cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-  local r = (y2 - y1) * 0.24
+  local r = (y2 - y1) * 0.22
+  local cx, cy = (x1 + x2) / 2, (y1 + y2) / 2 + r * 0.1   -- the arrowhead makes it look high
   local top = -math.pi / 2
   ImGui.DrawList_PathArcTo(dl, cx, cy, r, top + 0.35, top + 2 * math.pi - 0.9, 24)
   ImGui.DrawList_PathStroke(dl, col, ImGui.DrawFlags_None, 2)
   local ax, ay, a = cx, cy - r, r * 0.5               -- arrowhead at the top, pointing left
   ImGui.DrawList_AddTriangleFilled(dl, ax - a, ay, ax + a * 0.3, ay - a, ax + a * 0.3, ay + a, col)
+  return pressed
+end
+
+--- A button with a drawn minus or plus, centred exactly (the font's signs sit low).
+local function sign_button(id, w, plus)
+  local pressed = ImGui.Button(ctx, id, w, ROW_H)
+  local x1, y1 = ImGui.GetItemRectMin(ctx)
+  local x2, y2 = ImGui.GetItemRectMax(ctx)
+  local dl = ImGui.GetWindowDrawList(ctx)
+  local col = ImGui.GetColor(ctx, ImGui.Col_Text)
+  local cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+  local a = math.floor((y2 - y1) * 0.2 + 0.5)
+  ImGui.DrawList_AddLine(dl, cx - a, cy, cx + a, cy, col, 1.5)
+  if plus then ImGui.DrawList_AddLine(dl, cx, cy - a, cx, cy + a, col, 1.5) end
   return pressed
 end
 
@@ -490,7 +548,7 @@ local function setup_frame()
   if S.setup_need_uv then
     ImGui.TextWrapped(ctx, core.NEED_UV_TEXT)
     ImGui.Dummy(ctx, 0, 2)
-    if button("Download and set up", -1) then start_setup({ install_uv = true }) end
+    if button("Download and set up", -1, true) then start_setup({ install_uv = true }) end
   elseif S.setup then
     ImGui.TextWrapped(ctx, "Getting the beat analysis ready (Python and a few libraries). "
       .. "This happens once and usually takes under a minute.")
@@ -502,7 +560,7 @@ local function setup_frame()
   else
     ImGui.TextWrapped(ctx, "The beat analysis isn't set up yet.")
     ImGui.Dummy(ctx, 0, 2)
-    if button("Try again", -1) then start_setup() end
+    if button("Try again", -1, true) then start_setup() end
   end
   if S.setup_error then
     ImGui.PushStyleColor(ctx, ImGui.Col_Text, 0xE06666FF)
@@ -577,7 +635,7 @@ local function frame()
   tooltip("Type a length, like 1:45 or 105, then click Go or press Enter. Or scroll over it to change it a bar at a time.")
   ImGui.SameLine(ctx)
   -- pressing Go ends the edit first, which already fitted: don't fit the same length twice
-  if button("Go", SQ) and not (S.typed_at and R.time_precise() - S.typed_at < 1) then
+  if button("Go", SQ, true) and not (S.typed_at and R.time_precise() - S.typed_at < 1) then
     fit_typed(S.target_text)
   end
   tooltip("Fit the bed to this length")
@@ -590,11 +648,11 @@ local function frame()
   -- a bar either way, and another version at the same length
   local bar = info and info.bar_seconds
   ImGui.BeginDisabled(ctx, not bar)
-  if button("–", SQ) then first_version(); set_target(math.max(MIN_LENGTH, S.target - bar)); request_fit(S.target) end
+  if sign_button("##shorter", SQ, false) then first_version(); set_target(math.max(MIN_LENGTH, S.target - bar)); request_fit(S.target) end
   over_length = over_length or ImGui.IsItemHovered(ctx)
   tooltip(bar and string.format("One bar shorter (%.2f s)", bar) or "One bar shorter")
   ImGui.SameLine(ctx)
-  if button("+", SQ) then first_version(); set_target(S.target + bar); request_fit(S.target) end
+  if sign_button("##longer", SQ, true) then first_version(); set_target(S.target + bar); request_fit(S.target) end
   over_length = over_length or ImGui.IsItemHovered(ctx)
   tooltip(bar and string.format("One bar longer (%.2f s)", bar) or "One bar longer")
   ImGui.EndDisabled(ctx)
@@ -616,14 +674,14 @@ local function frame()
   -- a time selection is another way to give the length: offered only while there is one
   local ts, te = R.GetSet_LoopTimeRange2(0, false, false, 0, 0, false)
   if te - ts >= 0.01 then
-    if button(string.format("Use time selection (%s)", fmt(te - ts, 1)), -1) then
+    if button(string.format("Use time selection (%s)", fmt(te - ts, 1)), -1, true) then
       first_version(); set_target(te - ts); request_fit(S.target, ts)
     end
     tooltip("Fit the bed to the time selection and move it to the selection's start")
   end
   local oa, ob, on = core.others_span(bed, S.sel)
   if oa then
-    if button(string.format("Fit under selected item%s (%s)", on == 1 and "" or "s", fmt(ob - oa, 1)), -1) then
+    if button(string.format("Fit under selected item%s (%s)", on == 1 and "" or "s", fmt(ob - oa, 1)), -1, true) then
       fit_under_selected()
     end
     tooltip("Fit the bed to the span of the other selected items (the speech, say) and line it up with them")
@@ -635,10 +693,10 @@ local function frame()
     ImGui.TextWrapped(ctx, string.format("%s is shorter than this bed's intro and ending together (%s).",
       fmt(S.target, 1), fmt(info.min_duration, 1)))
     local half = (w - SPACING) / 2
-    if button("Fade out the end", half) then S.settings.short = "fade"; request_fit(S.target) end
+    if button("Fade out the end", half, true) then S.settings.short = "fade"; request_fit(S.target) end
     tooltip("Play from the start and fade out, ending exactly at this length")
     ImGui.SameLine(ctx)
-    if button("Start later", half) then S.settings.short = "late"; request_fit(S.target) end
+    if button("Start later", half, true) then S.settings.short = "late"; request_fit(S.target) end
     tooltip("Start on a later bar line and keep the real ending (accurate to about half a bar)")
   end
 
@@ -738,7 +796,7 @@ local function frame()
     end
     -- no clean path reaches this length: offer the nearest one that has no rough join
     if rough > 0 and res.clean_length then
-      if ImGui.Button(ctx, string.format("Use %s: no rough joins", fmt(res.clean_length))) then
+      if button(string.format("Use %s: no rough joins", fmt(res.clean_length)), 0, true) then
         use_clean_length()
       end
       help("The nearest length where every join is a good match. It moves the bed's end.")
@@ -823,17 +881,15 @@ local function loop()
   ImGui.SetNextWindowSizeConstraints(ctx, 300, 240, 10000, 10000)
   if S.dock_request then ImGui.SetNextWindowDockID(ctx, S.dock_request); S.dock_request = nil end
   ImGui.PushFont(ctx, BODY)
-  ImGui.PushFont(ctx, CTRL)
-  ROW_H = ImGui.GetFontSize(ctx) + 2 * PAD_Y
-  SQ = math.floor(ROW_H * 1.5 + 0.5)
-  ImGui.PopFont(ctx)
   ImGui.PushStyleColor(ctx, ImGui.Col_WindowBg, ImGui.GetStyleColor(ctx, ImGui.Col_WindowBg) | 0xFF)
   ImGui.PushStyleVar(ctx, ImGui.StyleVar_WindowPadding, 12, 10)
   ImGui.PushStyleVar(ctx, ImGui.StyleVar_FramePadding, PAD_X, PAD_Y)
   ImGui.PushStyleVar(ctx, ImGui.StyleVar_ItemSpacing, SPACING, SPACING)
   ImGui.PushStyleVar(ctx, ImGui.StyleVar_FrameRounding, 4)
   ImGui.PushStyleVar(ctx, ImGui.StyleVar_GrabRounding, 4)
-  local visible, open = ImGui.Begin(ctx, TITLE, true)
+  ImGui.PushStyleVar(ctx, ImGui.StyleVar_FrameBorderSize, 1)
+  for _, c in ipairs(THEME) do ImGui.PushStyleColor(ctx, c[1], c[2]) end
+  local visible, open = ImGui.Begin(ctx, WINDOW_TITLE, true)
   if visible then
     local id = ImGui.GetWindowDockID(ctx)
     S.docked = ImGui.IsWindowDocked(ctx) and id < 0
@@ -842,10 +898,17 @@ local function loop()
       R.SetExtState(core.EXT, "dock_id", tostring(remember), true)
     end
     if S.docked then S.dock_id = id end
+    -- the height ImGui gives the length field, measured inside the window (its font scale
+    -- is known only here), so buttons on the same row match it
+    ImGui.PushFont(ctx, CTRL)
+    ROW_H = ImGui.GetFrameHeight(ctx)
+    SQ = math.floor(ROW_H * 1.5 + 0.5)
+    ImGui.PopFont(ctx)
     frame()
     ImGui.End(ctx)
   end
-  ImGui.PopStyleVar(ctx, 5)
+  ImGui.PopStyleColor(ctx, #THEME)
+  ImGui.PopStyleVar(ctx, 6)
   ImGui.PopStyleColor(ctx)
   ImGui.PopFont(ctx)
   if REAPER_REFIT_PANEL_HOOK then

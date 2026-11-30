@@ -113,20 +113,34 @@ def _decode_with_afconvert(path: str) -> str | None:
     return wav
 
 
-def _load(path: str):
-    import librosa
+_DECODED: dict[str, str] = {}     # source path -> temporary WAV, for this run
+
+
+def _readable_path(path: str) -> str:
+    """A path libsndfile can open with the same audio: `path` itself, or (for M4A/AAC/ALAC)
+    a WAV decoded once per run with afconvert and removed when the run ends. Both the
+    analysis and the edit alignment read through this."""
+    import soundfile as sf
+    if path in _DECODED:
+        return _DECODED[path]
     try:
-        y, sr = librosa.load(path, sr=SR, mono=True)
+        sf.info(path)
+        return path
     except Exception as e:
         wav = _decode_with_afconvert(path)
         if not wav:
             ext = os.path.splitext(path)[1].lower() or "this"
             raise SystemExit(f"error: can't read {ext} audio here ({e.__class__.__name__}). "
-                             "Use a WAV, AIFF, FLAC or MP3 copy of the music.")
-        try:
-            y, sr = librosa.load(wav, sr=SR, mono=True)
-        finally:
-            os.remove(wav)
+                             "Use a WAV, AIFF, FLAC or MP3 copy of the music.") from None
+        import atexit
+        atexit.register(lambda: os.path.exists(wav) and os.remove(wav))
+        _DECODED[path] = wav
+        return wav
+
+
+def _load(path: str):
+    import librosa
+    y, sr = librosa.load(_readable_path(path), sr=SR, mono=True)
     if y.size < SR * 4:
         raise SystemExit("error: audio is shorter than 4 seconds; nothing to refit")
     return y, sr
@@ -726,9 +740,18 @@ def _layered_dp(M, R, K, T_hi, ep, eb, ec, kind, lam, duration_of, target, toler
     order = np.lexsort((eb, ep))                 # adjacency by departure unit, then landing
     ep, eb, ec, kd = ep[order], eb[order], ec[order], kind[order]
     adj_ptr = np.searchsorted(ep, np.arange(M + 1)).astype(np.int64)
-    back, fin_c, fin_r, fin_f = _dp_kernel()(M, R, K, T_hi, lo, adj_ptr, eb.astype(np.int64),
-                                             ec.astype(np.float64), kd.astype(np.int64),
-                                             float(LOOP_PENALTY))
+    args = (M, R, K, T_hi, lo, adj_ptr, eb.astype(np.int64), ec.astype(np.float64),
+            kd.astype(np.int64), float(LOOP_PENALTY))
+    kernel = _dp_kernel()
+    try:
+        back, fin_c, fin_r, fin_f = kernel(*args)
+    except MemoryError:
+        raise
+    except Exception:
+        # A cached compile this run can't load (made by another import of this file, say):
+        # compile afresh, without the cache.
+        from numba import njit
+        back, fin_c, fin_r, fin_f = njit(nogil=True)(kernel.py_func)(*args)
     best = closest = None
     for t, k in zip(*np.nonzero(np.isfinite(fin_c)), strict=True):
         c = float(fin_c[t, k])
@@ -841,7 +864,7 @@ def align_edits(path: str, segs: list[dict], duration: float, max_shift: float =
     carries through the rest of that segment; the last segment is trimmed if a shift would
     run it past the end of the file."""
     import soundfile as sf
-    with sf.SoundFile(path) as f:
+    with sf.SoundFile(_readable_path(path)) as f:
         sr, nframes = f.samplerate, f.frames
 
         def read(start, n):
