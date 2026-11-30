@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="Reaper Refit" commit="181034cd9cfa06034c193a989f84c0438a240c37">
+<index version="1" name="Reaper Refit" commit="3c885379b13bd38a4624f9f6b9ecc54ca055afea">
   <metadata>
     <description><![CDATA[{\rtf1\ansi\deff0 Fit a music bed to any length by rearranging its own beats and bars. The real intro and ending are kept, and each edit lands on a beat with an equal-power crossfade.\par\par After installing, run "Reaper Refit - Setup" once: it sets up the Python environment for the beat analysis (uv, or Python 3.10-3.13) and offers to install ReaImGui, which the panel needs. macOS only.\par\par }]]></description>
     <link rel="website">https://github.com/joelyeaton/reaper-refit-reapack</link>
@@ -10,15 +10,15 @@
         <description><![CDATA[{\rtf1\ansi\deff0 Fit a music bed to any length by rearranging its own beats and bars. The real intro and ending are kept, and each edit lands on a beat with an equal-power crossfade.\par\par After installing, run "Reaper Refit - Setup" once: it sets up the Python environment for the beat analysis (uv, or Python 3.10-3.13) and offers to install ReaImGui, which the panel needs. macOS only.\par\par }]]></description>
         <link rel="website">https://github.com/joelyeaton/reaper-refit-reapack</link>
       </metadata>
-      <version name="0.1.0" author="joelyeaton" time="2026-11-30T02:28:29Z">
-        <changelog><![CDATA[First release]]></changelog>
-        <source main="main" file="Reaper Refit - Panel.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/181034cd9cfa06034c193a989f84c0438a240c37/Reaper%20Refit%20-%20Panel.lua</source>
-        <source main="main" file="Reaper Refit - Fit selected music item.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/181034cd9cfa06034c193a989f84c0438a240c37/Reaper%20Refit%20-%20Fit%20selected%20music%20item.lua</source>
-        <source main="main" file="Reaper Refit - Setup.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/181034cd9cfa06034c193a989f84c0438a240c37/Reaper%20Refit%20-%20Setup.lua</source>
-        <source file="refit_core.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/181034cd9cfa06034c193a989f84c0438a240c37/refit_core.lua</source>
-        <source file="refit/analyzer.py">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/181034cd9cfa06034c193a989f84c0438a240c37/refit/analyzer.py</source>
-        <source file="setup.sh">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/181034cd9cfa06034c193a989f84c0438a240c37/setup.sh</source>
-        <source file="requirements.txt">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/181034cd9cfa06034c193a989f84c0438a240c37/requirements.txt</source>
+      <version name="0.1.1" author="joelyeaton" time="2026-11-30T02:48:33Z">
+        <changelog><![CDATA[Licensed under the GNU GPL v3 or later.]]></changelog>
+        <source main="main" file="Reaper Refit - Panel.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/3c885379b13bd38a4624f9f6b9ecc54ca055afea/Reaper%20Refit%20-%20Panel.lua</source>
+        <source main="main" file="Reaper Refit - Fit selected music item.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/3c885379b13bd38a4624f9f6b9ecc54ca055afea/Reaper%20Refit%20-%20Fit%20selected%20music%20item.lua</source>
+        <source main="main" file="Reaper Refit - Setup.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/3c885379b13bd38a4624f9f6b9ecc54ca055afea/Reaper%20Refit%20-%20Setup.lua</source>
+        <source file="refit_core.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/3c885379b13bd38a4624f9f6b9ecc54ca055afea/refit_core.lua</source>
+        <source file="refit/analyzer.py">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/3c885379b13bd38a4624f9f6b9ecc54ca055afea/refit/analyzer.py</source>
+        <source file="setup.sh">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/3c885379b13bd38a4624f9f6b9ecc54ca055afea/setup.sh</source>
+        <source file="requirements.txt">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/3c885379b13bd38a4624f9f6b9ecc54ca055afea/requirements.txt</source>
       </version>
     </reapack>
   </category>
