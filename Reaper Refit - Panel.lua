@@ -456,7 +456,13 @@ local function section_label(i)
   return string.format("About %d bars between cuts", v)
 end
 
---- One-time setup, shown instead of everything else until the analyzer's Python exists.
+--- One-time setup, shown instead of everything else until the analyzer's Python exists. It
+--- starts by itself; if there's no Python on this Mac it asks before downloading uv.
+local function start_setup(opts)
+  local job, err = core.start_setup(opts)
+  S.setup, S.setup_error, S.setup_need_uv, S.setup_progress = job, err, false, ""
+end
+
 local function setup_frame()
   if S.setup then
     local st, msg = core.poll_setup(S.setup)
@@ -464,22 +470,36 @@ local function setup_frame()
       S.setup, S.infos, S.error = nil, {}, nil
       S.bed, S.sel_item = nil, nil                       -- reload the selected bed
       return false
-    elseif st == "error" then
+    elseif st == "running" then
+      if msg ~= "" then S.setup_progress = msg end
+    elseif st == "need_uv" then
+      S.setup, S.setup_need_uv = nil, true
+    else
       S.setup, S.setup_error = nil, msg
     end
   end
   if core.python_ready() and not S.setup then return false end
+  if not S.setup and not S.setup_tried then             -- first time: just start
+    S.setup_tried = true
+    start_setup()
+  end
   heading("One-time setup")
-  ImGui.TextWrapped(ctx, "Reaper Refit's beat analysis needs Python and a few libraries. "
-    .. "Setting them up takes a minute or two (longer on a slow connection).")
-  ImGui.Dummy(ctx, 0, 2)
-  if S.setup then
+  if S.setup_need_uv then
+    ImGui.TextWrapped(ctx, core.NEED_UV_TEXT)
+    ImGui.Dummy(ctx, 0, 2)
+    if button("Download and set up", -1) then start_setup({ install_uv = true }) end
+  elseif S.setup then
+    ImGui.TextWrapped(ctx, "Getting the beat analysis ready (Python and a few libraries). "
+      .. "This happens once and usually takes under a minute.")
+    ImGui.Dummy(ctx, 0, 2)
     ImGui.BeginDisabled(ctx, true)
     button(string.format("Setting up… %d s", math.floor(R.time_precise() - S.setup.started)), -1)
     ImGui.EndDisabled(ctx)
-  elseif button("Set up now", -1) then
-    local job, err = core.start_setup()
-    S.setup, S.setup_error = job, err
+    if S.setup_progress and S.setup_progress ~= "" then ImGui.TextDisabled(ctx, S.setup_progress) end
+  else
+    ImGui.TextWrapped(ctx, "The beat analysis isn't set up yet.")
+    ImGui.Dummy(ctx, 0, 2)
+    if button("Try again", -1) then start_setup() end
   end
   if S.setup_error then
     ImGui.PushStyleColor(ctx, ImGui.Col_Text, 0xE06666FF)
@@ -773,7 +793,8 @@ local function loop()
   if REAPER_REFIT_PANEL_HOOK then
     REAPER_REFIT_PANEL_HOOK(S, { request_fit = request_fit, set_target = set_target, core = core,
       try_another = try_another, settings_changed = settings_changed, first_version = first_version,
-      swap_cut = swap_cut, cut_info = cut_info, fit_under_selected = fit_under_selected })
+      swap_cut = swap_cut, cut_info = cut_info, fit_under_selected = fit_under_selected,
+      start_setup = start_setup })
   end
   if open and not S.quit then R.defer(loop) end
 end

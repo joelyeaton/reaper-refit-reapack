@@ -47,22 +47,32 @@ if core.python_ready() then
   return
 end
 
-local job, err = core.start_setup()
-if not job then finish(false, "Setup couldn't start: " .. tostring(err)); return end
-say("Setting up Python and the analysis libraries (a minute or two)…")
-local last = 0
-local function poll()
-  local st, msg = core.poll_setup(job)
-  if st == "running" then
-    local t = math.floor(R.time_precise() - job.started)
-    if t - last >= 15 then last = t; say("  still working… %d s", t) end
-    R.defer(poll)
-  elseif st == "done" then
-    say("Python environment: ready")
-    finish(true, "All set. Open \"Reaper Refit - Panel\" from the Actions list (you can give it a shortcut or a toolbar button there).")
-  else
-    say("Setup failed: %s", msg)
-    finish(false, "Setup didn't finish. See the README (Setup) for doing it by hand.")
+local function run(opts)
+  local job, err = core.start_setup(opts)
+  if not job then finish(false, "Setup couldn't start: " .. tostring(err)); return end
+  say("Setting up Python and the analysis libraries (usually under a minute)…")
+  local last, shown = 0, ""
+  local function poll()
+    local st, msg = core.poll_setup(job)
+    if st == "running" then
+      if msg ~= "" and msg ~= shown and R.time_precise() - job.started - last >= 2 then
+        last = R.time_precise() - job.started; shown = msg; say("  %s", msg)
+      end
+      R.defer(poll)
+    elseif st == "done" then
+      say("Python environment: ready")
+      finish(true, "All set. Open \"Reaper Refit - Panel\" from the Actions list (you can give it a shortcut or a toolbar button there).")
+    elseif st == "need_uv" then
+      if R.MB(core.NEED_UV_TEXT .. "\n\nDownload it now?", TITLE, 4) == 6 then
+        run({ install_uv = true })
+      else
+        finish(false, "Setup stopped: no Python. Run this action again when you're ready, or see the README (Setup).")
+      end
+    else
+      say("Setup failed: %s", msg)
+      finish(false, "Setup didn't finish. See the README (Setup) for doing it by hand.")
+    end
   end
+  R.defer(poll)
 end
-R.defer(poll)
+run()

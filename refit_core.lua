@@ -159,28 +159,42 @@ function core.python_ready()
 end
 
 --- Run setup.sh (Python environment for the analyzer) in the background.
-function core.start_setup()
+--- opts.install_uv: allow downloading uv when there's no uv or Python on this Mac (ask first).
+function core.start_setup(opts)
   local setup = core.repo_dir .. "setup.sh"
   if not file_exists(setup) then return nil, "setup.sh not found at:\n" .. setup end
   local d = R.GetResourcePath() .. "/reaper-refit"
   R.RecursiveCreateDirectory(d, 0)
   local log, done = d .. "/setup.log", d .. "/setup.done"
   os.remove(done)
-  os.execute("( /bin/bash " .. shell_quote(setup) .. " " .. shell_quote(core.venv_dir) .. " > " .. shell_quote(log) .. " 2>&1; echo $? > "
-    .. shell_quote(done) .. " ) &")
+  local env = "REFIT_TOOLS=" .. shell_quote(d .. "/tools")
+  if opts and opts.install_uv then env = env .. " REFIT_INSTALL_UV=1" end
+  os.execute("( " .. env .. " /bin/bash " .. shell_quote(setup) .. " " .. shell_quote(core.venv_dir) .. " > "
+    .. shell_quote(log) .. " 2>&1; echo $? > " .. shell_quote(done) .. " ) &")
   return { log = log, done = done, started = R.time_precise() }
 end
 
---- Returns "running", or "done", or "error", message (the last useful line of the log).
+--- Returns "running", progress (the last line of the log), or "done", or "need_uv" (no uv or
+--- Python found: ask, then start again with install_uv), or "error", message.
 function core.poll_setup(job)
   local code = read_file(job.done)
-  if not code then return "running" end
+  if not code then
+    local logtext = read_file(job.log) or ""
+    local last = logtext:match("([^\r\n]+)[\r\n]*$") or ""
+    return "running", (last:gsub("^%s+", ""))
+  end
   os.remove(job.done)
   if tonumber(code) == 0 and core.python_ready() then return "done" end
+  if tonumber(code) == 3 then return "need_uv" end
   local logtext = read_file(job.log) or ""
   local msg = logtext:match("error: ([^\n]+)") or logtext:match("([^\n]+)%s*$") or "setup failed"
   return "error", msg .. "\n(full log: " .. job.log .. ")"
 end
+
+core.NEED_UV_TEXT = "Reaper Refit's beat analysis needs Python, and there's none on this Mac. "
+  .. "It can download uv (a small Python installer from astral.sh, checked against its published "
+  .. "checksum), which then fetches Python and the analysis libraries: about 150 MB in all. "
+  .. "Everything goes in REAPER's resource folder (reaper-refit); nothing else on your Mac changes."
 
 local job_seq = 0
 local function job_dir()
