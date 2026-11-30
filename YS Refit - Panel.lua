@@ -63,10 +63,13 @@ if saved_dock < 0 then S.dock_request = saved_dock end
 
 local ctx = ImGui.CreateContext(TITLE)
 -- a toolbar button lights while the panel is open; running the action again closes it
-if R.set_action_options then
-  R.set_action_options(1 | 4)
-  R.atexit(function() R.set_action_options(8) end)
-end
+if R.set_action_options then R.set_action_options(1 | 4) end
+R.atexit(function()
+  if R.set_action_options then R.set_action_options(8) end
+  -- closing the panel stops its analyses (they'd otherwise finish with no one to read them)
+  if S.job then core.cancel(S.job) end
+  for _, i in pairs(S.infos) do if i.job then core.cancel(i.job) end end
+end)
 -- Two text sizes: BODY for labels and notes, CTRL for every control (the length field, all
 -- buttons, the slider), so all controls share one text size and one height.
 local BODY = ImGui.CreateFont("sans-serif", 14)
@@ -88,21 +91,26 @@ local function button(label, w)
 end
 
 -------------------------------------------------------------------------- helpers
+-- analyses are per file and beats per bar (the bar lines depend on it)
+local function ikey(path)
+  return path .. "|" .. tostring(S.settings and S.settings.bpb or 4)
+end
+
 local function info_for(path)
-  local i = S.infos[path]
+  local i = S.infos[ikey(path)]
   if i and not i.job then return i end
 end
 
 local function analysing(path)
-  local i = S.infos[path]
+  local i = S.infos[ikey(path)]
   return i and i.job ~= nil
 end
 
 local function start_info(path)
-  if S.infos[path] or not core.python_ready() then return end
-  local job, err = core.start_async(path, "info")
+  if S.infos[ikey(path)] or not core.python_ready() then return end
+  local job, err = core.start_async(path, "info", nil, S.settings)
   if not job then S.error = err; return end
-  S.infos[path] = { job = job }
+  S.infos[ikey(path)] = { job = job }
 end
 
 local function set_target(t)
@@ -111,7 +119,10 @@ local function set_target(t)
 end
 
 local function load_bed(bed)
+  -- the same bed again (re-selected, or re-read after a fit); a copy has the same chain id
+  -- but sits somewhere else
   local same = S.bed and bed.chain_id and S.bed.chain_id == bed.chain_id
+    and S.bed.track == bed.track and math.abs(S.bed.start - bed.start) < 0.01
   S.bed = bed
   if not same then
     S.settings = bed.settings
@@ -152,6 +163,14 @@ local function request_fit(target, position, opts)
   S.message = "Fitting…"
 end
 
+--- Stop the running fit (and any queued one); the bed stays as it is.
+local function cancel_fit()
+  if S.job then core.cancel(S.job) end
+  S.job, S.queued, S.message = nil, nil, nil
+  S.note = "Fit cancelled."
+  if S.bed then set_target(S.result and S.result.target_duration or S.bed.span) end
+end
+
 --- A new length or setting starts from the best version again.
 local function first_version()
   S.settings.avoid = "none"
@@ -162,6 +181,13 @@ end
 local function settings_changed()
   first_version()
   if S.bed then request_fit(S.target) end
+end
+
+--- Beats per bar: the bar lines move, so the bed is analysed again (once) and re-fitted.
+local function set_bpb(n)
+  S.settings.bpb = n
+  if S.bed then start_info(S.bed.path) end
+  settings_changed()
 end
 
 --- Re-fit to the nearest length the analyzer found with no rough join.
@@ -231,10 +257,10 @@ local function poll_jobs()
         local bed = S.bed and core.refresh_bed(S.bed)
         if bed then
           if job.variant then S.settings.version = (tonumber(S.settings.version) or 1) + 1; S.note = nil end
-          core.apply(bed, res, S.settings, job.position)
+          local made, perr = core.apply(bed, res, S.settings, job.position)
           note_own_edit()
-          S.result = res
-          S.message = nil
+          S.result = made and res or nil
+          S.message, S.error = nil, perr
           local fresh = core.refresh_bed(bed) or bed
           for i = 0, R.CountSelectedMediaItems(0) - 1 do
             local it = R.GetSelectedMediaItem(0, i)
@@ -288,12 +314,16 @@ local function watch_project()
   if count ~= S.state_count then
     S.state_count = count
     if S.bed and not S.job then
+      local before = S.bed
       local bed = core.refresh_bed(S.bed)
       if not bed then S.bed = nil; S.sel_item = nil; return end   -- reload from the selection
       S.bed = bed
       local last_undo = R.Undo_CanUndo2(0) or ""
       local user_edit = R.Undo_CanRedo2(0) == nil and not (last_undo:find("^YS Refit") or last_undo:find("^Reaper Refit"))
+      -- only a drag of the bed's right edge: a ripple edit elsewhere that moves the bed's
+      -- pieces (and so changes its length) leaves it alone
       if S.follow_drag and user_edit and bed.chain_id and bed.built_length
+          and core.only_end_moved(before, bed)
           and math.abs(bed.span - bed.built_length) > 0.005 then
         set_target(bed.span)
         request_fit(bed.span)
@@ -499,7 +529,7 @@ local function frame()
   if info then
     ImGui.TextDisabled(ctx, string.format("%s original · %.0f BPM", fmt(info.source_duration, 1), info.tempo_bpm))
   elseif analysing(bed.path) then
-    local i = S.infos[bed.path]
+    local i = S.infos[ikey(bed.path)]
     ImGui.TextDisabled(ctx, string.format("Finding the beats… %d s (only the first time)",
       math.floor(R.time_precise() - i.job.started)))
   else
@@ -510,6 +540,15 @@ local function frame()
     ImGui.TextWrapped(ctx, bed.error)
     ImGui.PopStyleColor(ctx)
     return
+  end
+  if info and info.weak_beat then
+    -- pads, ambient, rubato: cuts can't land on a beat, so shorter lengths fade out
+    ImGui.PushStyleColor(ctx, ImGui.Col_Text, 0xE8A33DFF)
+    ImGui.TextWrapped(ctx, "This music has no clear beat, so cuts may be heard.")
+    ImGui.PopStyleColor(ctx)
+    local cf, fade = ImGui.Checkbox(ctx, "Shorten it with a fade-out instead", S.settings.ending ~= "cut")
+    if cf then S.settings.ending = fade and "auto" or "cut"; settings_changed() end
+    help("Plays from the start and fades out at the length. Longer lengths still use cuts.")
   end
 
   -- length ----------------------------------------------------------------------------
@@ -659,7 +698,13 @@ local function frame()
   heading("Result")
   if bed.chain_id then draw_map(bed) end
   if S.message then
-    ImGui.TextDisabled(ctx, S.message)
+    local secs = S.job and R.time_precise() - S.job.started or 0
+    ImGui.TextDisabled(ctx, secs >= 2 and string.format("%s %d s", S.message, math.floor(secs)) or S.message)
+    if S.job and secs >= 2 then
+      ImGui.SameLine(ctx)
+      if ImGui.SmallButton(ctx, "Cancel") then cancel_fit() end
+      tooltip("Stop this fit; the bed stays as it is")
+    end
   elseif S.result then
     local res = S.result
     local what = res.mode == "fade" and "fade-out ending" or res.mode == "late" and "starts later"
@@ -673,6 +718,14 @@ local function frame()
     end
     local ver = tonumber(S.settings.version) or 1
     if ver > 1 then details[#details + 1] = "version " .. ver end
+    -- Sections asks for more cuts than the fit made: more would loop the same passage
+    local info_now = info_for(bed.path)
+    if res.mode == "fit" and res.section_bars and info_now and info_now.bar_seconds then
+      local want = math.floor(res.target_duration / (res.section_bars * info_now.bar_seconds) + 0.5) - 1
+      if want - res.cuts >= 3 and res.cuts < want * 0.6 then
+        details[#details + 1] = "fewer cuts than Sections asks for: more would repeat the same passages"
+      end
+    end
     local rough = 0
     for _, j in ipairs(res.jumps or {}) do if j.quality == "rough" then rough = rough + 1 end end
     if rough > 0 then
@@ -726,6 +779,19 @@ local function frame()
       end
       ImGui.EndCombo(ctx)
     end
+    local BPB = { { 4, "4 beats per bar (most music)" }, { 3, "3 beats per bar (3/4, waltz)" },
+      { 2, "2 beats per bar (6/8 or 12/8 felt in two)" }, { 6, "6 beats per bar (6/8 felt in six)" },
+      { 5, "5 beats per bar" }, { 7, "7 beats per bar" } }
+    local bcur = 1
+    for i, o in ipairs(BPB) do if o[1] == (tonumber(S.settings.bpb) or 4) then bcur = i end end
+    ImGui.SetNextItemWidth(ctx, -1)
+    if ImGui.BeginCombo(ctx, "##bpb", BPB[bcur][2]) then
+      for i, o in ipairs(BPB) do
+        if ImGui.Selectable(ctx, o[2], i == bcur) and i ~= bcur then set_bpb(o[1]) end
+      end
+      ImGui.EndCombo(ctx)
+    end
+    help("Where the bar lines fall. Cuts land on them, and Sections counts them.")
     local cb, keep = ImGui.Checkbox(ctx, "Keep bars intact", S.settings.snap == "bar")
     if cb then S.settings.snap = keep and "bar" or "beat"; settings_changed() end
     help("Never drop or add a beat. The length is then accurate to half a bar instead of half a beat.")
@@ -784,7 +850,8 @@ local function loop()
     REAPER_REFIT_PANEL_HOOK(S, { request_fit = request_fit, set_target = set_target, core = core,
       try_another = try_another, settings_changed = settings_changed, first_version = first_version,
       swap_cut = swap_cut, cut_info = cut_info, fit_under_selected = fit_under_selected,
-      start_setup = start_setup, use_clean_length = use_clean_length })
+      start_setup = start_setup, use_clean_length = use_clean_length, cancel_fit = cancel_fit,
+      info_for = info_for, set_bpb = set_bpb })
   end
   if open and not S.quit then R.defer(loop) end
 end

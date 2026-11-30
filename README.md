@@ -58,8 +58,24 @@ Each fit is one undo step. Settings are stored on the bed, so selecting it later
 where you left off.
 
 **YS Refit - Fit selected music item** does the same without the panel (no ReaImGui
-needed): select the bed and the speech items and it fits the bed under the speech; select
-the bed alone and it fits to the time selection, or asks for a length.
+needed): select the bed (and the speech items, to fit under them) and run it. A small dialog
+shows which item is the music and the length it will get (the speech, the time selection or
+the bed's own length), so you can check or change it first. The fit runs in the background.
+
+Good to know:
+
+- A fit uses the whole audio file. If you trimmed the item, the fit brings the trimmed part
+  back as the intro; restore puts your trim back.
+- An item with several takes is fitted from its active take.
+- A copy of a refitted bed is a separate bed.
+- WAV, AIFF, FLAC and MP3 load directly; M4A/AAC and ALAC are decoded with macOS's
+  `afconvert`.
+- A running fit can be cancelled in the panel.
+- Very long lengths (more than 4 times the original, a bed under a whole episode, say)
+  repeat one long, clean loop of the music.
+- Music with no clear beat (a pad, ambient) is shortened with a fade-out instead of cuts;
+  the panel says so and lets you cut anyway.
+- Options › beats per bar: 3 for 3/4, 2 for 6/8 felt in two.
 
 ## Credits
 

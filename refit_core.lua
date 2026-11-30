@@ -28,9 +28,12 @@ core.venv_dir = repo_dir ~= script_dir and repo_dir .. ".venv"
 --          (start later, keep the real ending) or "none" (ask)
 -- keep:    "A-B", a part of the source (seconds) that must play whole, or "none"
 -- avoid:   "from:to,..." jumps used by earlier versions ("Try another version"), or "none"
+-- bpb:     beats per bar (4; 3 for 3/4; 2 for 6/8 felt in two)
+-- ending:  shorter lengths: "auto" (fade out when the music has no clear beat), "cut", "fade"
 core.DEFAULTS = { cuts = "auto", section = "long", xfade = "auto", snap = "beat", min_run_bars = 2,
-  short = "none", keep = "none", avoid = "none", version = 1 }
-core.SETTING_KEYS = { "cuts", "section", "xfade", "snap", "min_run_bars", "short", "keep", "avoid", "version" }
+  short = "none", keep = "none", avoid = "none", version = 1, bpb = 4, ending = "auto" }
+core.SETTING_KEYS = { "cuts", "section", "xfade", "snap", "min_run_bars", "short", "keep", "avoid", "version",
+  "bpb", "ending" }
 core.SECTION_STOPS = { 4, 8, 16, 32, "long" }
 
 -------------------------------------------------------------------------- small JSON decoder
@@ -213,10 +216,13 @@ local function analyzer_command(path, mode, target, settings)
   local base = string.format("%s/job-%d-%d", job_dir(), math.floor(R.time_precise() * 1000) % 100000000, job_seq)
   local out, log, done = base .. ".json", base .. ".log", base .. ".done"
   local args = { shell_quote(py), shell_quote(analyzer), shell_quote(path), "--json", shell_quote(out), "--quiet" }
+  local bpb = math.floor(tonumber(settings and settings.bpb) or 4)
+  if bpb ~= 4 and bpb >= 2 and bpb <= 12 then args[#args + 1] = "--beats-per-bar " .. bpb end
   if mode == "info" then
     args[#args + 1] = "--info"
   else
     local s = core.copy_settings(settings)
+    if s.ending == "cut" or s.ending == "fade" then args[#args + 1] = "--ending " .. s.ending end
     args[#args + 1] = string.format("--target %.6f", target)
     args[#args + 1] = "--cuts " .. tostring(s.cuts)
     if s.cuts == "auto" and tonumber(s.section) then
@@ -238,8 +244,15 @@ local function collect(out, log)
   local text = read_file(out)
   local logtext = read_file(log) or ""
   if not text then
-    local msg = logtext:match("error: ([^\n]+)") or logtext:gsub("%s+$", "")
-    return nil, (msg ~= "" and msg or "analyzer produced no output")
+    -- the analyzer's last "error: ..." line, else the log's last line (not a whole traceback)
+    local msg
+    for m in logtext:gmatch("error: ([^\n]+)") do msg = m end
+    if not msg then
+      for line in logtext:gmatch("[^\n]+") do
+        if line:match("%S") then msg = line:gsub("^%s+", "") end
+      end
+    end
+    return nil, msg or "analyzer produced no output"
   end
   local ok, res = pcall(core.json_decode, text)
   if not ok then return nil, "could not read analyzer output: " .. tostring(res) end
@@ -256,19 +269,52 @@ function core.run_sync(path, mode, target, settings)
   return res, err
 end
 
---- Start the analyzer in the background. Poll the returned job with core.poll(job).
+core.JOB_TIMEOUT = 600                  -- seconds; an analysis of a long bed takes about a minute
+
+--- Start the analyzer in the background. Poll the returned job with core.poll(job); stop it
+--- with core.cancel(job).
 function core.start_async(path, mode, target, settings)
   local cmd, out, log, done = analyzer_command(path, mode, target, settings)
   if not cmd then return nil, out end
-  os.execute("( " .. cmd .. " > " .. shell_quote(log) .. " 2>&1; echo $? > " .. shell_quote(done) .. " ) &")
-  return { out = out, log = log, done = done, started = R.time_precise(), mode = mode, target = target }
+  local pid = done:gsub("%.done$", ".pid")
+  os.execute("( " .. cmd .. " > " .. shell_quote(log) .. " 2>&1 & echo $! > " .. shell_quote(pid)
+    .. "; wait $!; echo $? > " .. shell_quote(done) .. " ) &")
+  return { out = out, log = log, done = done, pid = pid, started = R.time_precise(), mode = mode, target = target }
 end
 
---- Returns "running", or "done", result, or "error", message.
-function core.poll(job)
-  if not file_exists(job.done) then return "running" end
-  local res, err = collect(job.out, job.log)
+local function remove_job_files(job)
   os.remove(job.out); os.remove(job.log); os.remove(job.done)
+  if job.pid then os.remove(job.pid) end
+end
+
+--- Stop a running analyzer job and remove its files.
+function core.cancel(job)
+  if not job or job.cancelled then return end
+  job.cancelled = true
+  local pid = tonumber((read_file(job.pid or "") or ""):match("%d+"))
+  if pid then os.execute("kill " .. pid .. " 2>/dev/null") end
+  -- the shell writes .done once the analyzer has gone; remove the files when it has
+  local t0 = R.time_precise()
+  local function tidy()
+    if file_exists(job.done) or R.time_precise() - t0 > 10 then remove_job_files(job)
+    else R.defer(tidy) end
+  end
+  tidy()
+end
+
+--- Returns "running", or "done", result, or "error", message. A job running longer than
+--- core.JOB_TIMEOUT is stopped and reported as an error.
+function core.poll(job)
+  if not file_exists(job.done) then
+    if R.time_precise() - job.started > (job.timeout or core.JOB_TIMEOUT) then
+      core.cancel(job)
+      return "error", string.format("The analysis took more than %s and was stopped.",
+        core.fmt_time(job.timeout or core.JOB_TIMEOUT))
+    end
+    return "running"
+  end
+  local res, err = collect(job.out, job.log)
+  remove_job_files(job)
   if res then return "done", res end
   return "error", err
 end
@@ -294,6 +340,33 @@ local function new_id()
   return string.format("%08x%04x", math.floor(R.time_precise() * 1000) % 0xffffffff, math.random(0, 0xffff))
 end
 
+--- A copied bed (duplicate, Alt-drag, copy and paste) keeps the chain id, so the items with
+--- one id can be several beds. A bed is the run of touching items that contains `item`; a run
+--- also ends where the item group changes or the piece number (`seg`) starts again.
+--- `items` are sorted by position.
+function core.run_of(items, item)
+  local runs, run = {}, nil
+  local prev_end, prev_group, prev_seg
+  for _, it in ipairs(items) do
+    local pos = R.GetMediaItemInfo_Value(it, "D_POSITION")
+    local group = R.GetMediaItemInfo_Value(it, "I_GROUPID")
+    local m = get_meta(it)
+    local seg = m and tonumber(m.seg)
+    if not run or pos > prev_end + 0.01 or group ~= prev_group
+        or (seg and prev_seg and seg < prev_seg) then
+      run = {}; runs[#runs + 1] = run
+      prev_end = -math.huge
+    end
+    run[#run + 1] = it
+    prev_end = math.max(prev_end, pos + R.GetMediaItemInfo_Value(it, "D_LENGTH"))
+    prev_group, prev_seg = group, seg
+  end
+  for _, r in ipairs(runs) do
+    for _, it in ipairs(r) do if it == item then return r end end
+  end
+  return runs[1] or items
+end
+
 --- Describe the bed an item belongs to: { items, track, start, span, path, chain_id,
 --- settings, built_length, name, error }.
 function core.bed_from_item(item)
@@ -313,6 +386,7 @@ function core.bed_from_item(item)
     table.sort(items, function(a, b)
       return R.GetMediaItemInfo_Value(a, "D_POSITION") < R.GetMediaItemInfo_Value(b, "D_POSITION")
     end)
+    items = core.run_of(items, item)
   end
   local first, last = items[1], items[#items]
   local start = R.GetMediaItemInfo_Value(first, "D_POSITION")
@@ -324,8 +398,12 @@ function core.bed_from_item(item)
     saved = {}
     for _, k in ipairs(core.SETTING_KEYS) do saved[k] = meta[k] end
   end
+  local shape = {}                       -- where each piece is: tells an end drag from a ripple
+  for i, it in ipairs(items) do
+    shape[i] = { R.GetMediaItemInfo_Value(it, "D_POSITION"), R.GetMediaItemInfo_Value(it, "D_LENGTH") }
+  end
   local bed = {
-    items = items, track = track, start = start, span = span, path = path, name = name,
+    items = items, track = track, start = start, span = span, path = path, name = name, shape = shape,
     chain_id = meta and meta.id or nil, built_length = meta and tonumber(meta.len) or nil,
     meta = meta, settings = core.copy_settings(saved),
     target = meta and tonumber(meta.target) or span,
@@ -338,17 +416,39 @@ function core.bed_from_item(item)
   return bed
 end
 
+--- True if `bed` differs from `before` (an earlier reading of it) only in its last piece's
+--- length: its right edge was dragged. A ripple edit that moved pieces, a trim of an earlier
+--- piece or a move of the whole bed is something else.
+function core.only_end_moved(before, bed)
+  local a, b = before and before.shape, bed and bed.shape
+  if not a or not b or #a ~= #b or #b == 0 then return false end
+  local eps = 1e-6
+  for i = 1, #b do
+    if math.abs(a[i][1] - b[i][1]) > eps then return false end
+    if i < #b and math.abs(a[i][2] - b[i][2]) > eps then return false end
+  end
+  return math.abs(a[#b][2] - b[#b][2]) > eps
+end
+
 --- Re-read a bed (its items may have changed). Returns nil if it no longer exists.
 --- Undo/redo recreates items, so a refitted bed is found again by its chain id, not by the
 --- item pointers it had.
 function core.refresh_bed(bed)
   if bed.chain_id then
+    -- the item with this id nearest where the bed started, on its track if it's still there:
+    -- a copy of the bed elsewhere has the same id
+    local best, best_d
+    local same_track = R.ValidatePtr2(0, bed.track, "MediaTrack*")
     for i = 0, R.CountMediaItems(0) - 1 do
       local it = R.GetMediaItem(0, i)
       local m = get_meta(it)
-      if m and m.id == bed.chain_id then return core.bed_from_item(it) end
+      if m and m.id == bed.chain_id then
+        local d = math.abs(R.GetMediaItemInfo_Value(it, "D_POSITION") - bed.start)
+        if same_track and R.GetMediaItem_Track(it) ~= bed.track then d = d + 1e9 end
+        if not best or d < best_d then best, best_d = it, d end
+      end
     end
-    return nil
+    return best and core.bed_from_item(best) or nil
   end
   for _, it in ipairs(bed.items) do
     if R.ValidatePtr2(0, it, "MediaItem*") then return core.bed_from_item(it) end
@@ -478,7 +578,32 @@ function core.source_time(bed, t)
   end
 end
 
-function core.apply(bed, res, settings, position)
+--- True if another item in the project (a copy of the bed) has the bed's chain id.
+local function id_shared(bed)
+  if not bed.chain_id then return false end
+  local mine = {}
+  for _, it in ipairs(bed.items) do mine[tostring(it)] = true end
+  for i = 0, R.CountMediaItems(0) - 1 do
+    local it = R.GetMediaItem(0, i)
+    if not mine[tostring(it)] then
+      local m = get_meta(it)
+      if m and m.id == bed.chain_id then return true end
+    end
+  end
+  return false
+end
+
+--- The bed's trim before its first refit (offset into the file and length), which restore
+--- puts back. Kept in the chain's metadata like the outer fades.
+local function original_trim(bed)
+  local m = bed.meta
+  if m and tonumber(m.olen) then return tonumber(m.ofs) or 0, tonumber(m.olen) end
+  local first = bed.items[1]
+  return R.GetMediaItemTakeInfo_Value(R.GetActiveTake(first), "D_STARTOFFS"),
+    R.GetMediaItemInfo_Value(first, "D_LENGTH")
+end
+
+local function build(bed, res, settings, position, made)
   local first = bed.items[1]
   local _, chunk = R.GetItemStateChunk(first, "", false)
   chunk = strip_guids(chunk)
@@ -486,16 +611,17 @@ function core.apply(bed, res, settings, position)
   local base = position or bed.start
   local segs = res.segments
   local s = core.copy_settings(settings)
-  local meta = { id = bed.chain_id or new_id(), target = string.format("%.6f", res.target_duration),
+  -- a copy keeps the id it was copied with; the first refit gives it its own
+  local id = (bed.chain_id and not id_shared(bed)) and bed.chain_id or new_id()
+  bed.chain_id = id
+  local meta = { id = id, target = string.format("%.6f", res.target_duration),
     len = string.format("%.6f", res.result_duration),
     fil = fin.len, fis = fin.shape, fid = fin.dir, fol = fout.len, fos = fout.shape, fod = fout.dir,
     cur = core.jumps_string(res), q = core.quality_string(res) }
+  meta.ofs, meta.olen = original_trim(bed)
   for _, k in ipairs(core.SETTING_KEYS) do meta[k] = s[k] end
 
-  R.Undo_BeginBlock2(0)
-  R.PreventUIRefresh(1)
   local group = next_group_id()
-  local made = {}
   for i, seg in ipairs(segs) do
     local it = R.AddMediaItemToTrack(bed.track)
     R.SetItemStateChunk(it, chunk, false)
@@ -511,34 +637,68 @@ function core.apply(bed, res, settings, position)
     if i == #segs and res.mode == "fade" then set_fade(it, "OUT", seg.fade_out, 0, 0) -- musical fade-out
     elseif i == #segs then set_fade(it, "OUT", math.min(fout.len, seg.length / 2), fout.shape, fout.dir)
     else set_fade(it, "OUT", seg.fade_out, edit_shape(segs[i + 1]), 0) end
+    meta.seg = i                       -- piece number: tells a copy pasted next to it apart
     set_meta(it, meta)
     made[#made + 1] = it
+  end
+  -- the copies carry the item's other takes, at the old offsets: keep only the active take
+  if R.CountTakes(first) > 1 then
+    local was = {}
+    for i = 0, R.CountSelectedMediaItems(0) - 1 do was[#was + 1] = R.GetSelectedMediaItem(0, i) end
+    R.SelectAllMediaItems(0, false)
+    for _, it in ipairs(made) do R.SetMediaItemSelected(it, true) end
+    R.Main_OnCommand(40131, 0)                    -- Take: Crop to active take in items
+    R.SelectAllMediaItems(0, false)
+    for _, it in ipairs(was) do
+      if R.ValidatePtr2(0, it, "MediaItem*") then R.SetMediaItemSelected(it, true) end
+    end
   end
   local keep_selected = R.IsMediaItemSelected(first)
   for _, it in ipairs(bed.items) do
     if R.ValidatePtr2(0, it, "MediaItem*") then R.DeleteTrackMediaItem(bed.track, it) end
   end
   if keep_selected then for _, it in ipairs(made) do R.SetMediaItemSelected(it, true) end end
+end
+
+--- Replace the bed with the segments in `res`. One undo step. Returns the new items, or nil
+--- and a message if something went wrong (the bed is then left as it was).
+function core.apply(bed, res, settings, position)
+  local made = {}
+  R.Undo_BeginBlock2(0)
+  R.PreventUIRefresh(1)
+  local ok, err = pcall(build, bed, res, settings, position, made)
+  if not ok then
+    for _, it in ipairs(made) do
+      if R.ValidatePtr2(0, it, "MediaItem*") then R.DeleteTrackMediaItem(bed.track, it) end
+    end
+  end
   R.PreventUIRefresh(-1)
   R.UpdateArrange()
+  if not ok then
+    R.Undo_EndBlock2(0, "YS Refit: failed", -1)
+    return nil, "Couldn't build the fitted bed: " .. tostring(err)
+  end
+  local segs = res.segments
   local what = res.mode == "fade" and "fade-out ending" or res.mode == "late" and "later start"
     or string.format("%d cut%s", #segs - 1, #segs == 2 and "" or "s")
   R.Undo_EndBlock2(0, string.format("YS Refit: %s, %s", core.fmt_time(res.result_duration), what), -1)
   return made
 end
 
---- Put the bed back to one plain item playing the whole source. One undo step.
+--- Put the bed back to one plain item, trimmed as it was before its first refit. One undo step.
 function core.restore(bed)
   local first, last = bed.items[1], bed.items[#bed.items]
   local src = R.GetMediaItemTake_Source(R.GetActiveTake(first))
   local src_len = R.GetMediaSourceLength(src)
   local fin, fout = outer_fades(bed)
   local fout_len, fout_shape, fout_dir = fout.len, fout.shape, fout.dir
+  local ofs, olen = original_trim(bed)
+  if not (bed.meta and tonumber(bed.meta.olen)) then ofs, olen = 0, src_len end  -- older chains
   R.Undo_BeginBlock2(0)
   R.PreventUIRefresh(1)
   for i = #bed.items, 2, -1 do R.DeleteTrackMediaItem(bed.track, bed.items[i]) end
-  R.SetMediaItemInfo_Value(first, "D_LENGTH", src_len)
-  R.SetMediaItemTakeInfo_Value(R.GetActiveTake(first), "D_STARTOFFS", 0)
+  R.SetMediaItemInfo_Value(first, "D_LENGTH", olen)
+  R.SetMediaItemTakeInfo_Value(R.GetActiveTake(first), "D_STARTOFFS", ofs)
   R.SetMediaItemInfo_Value(first, "I_GROUPID", 0)
   set_fade(first, "IN", fin.len, fin.shape, fin.dir)
   set_fade(first, "OUT", fout_len, fout_shape, fout_dir)

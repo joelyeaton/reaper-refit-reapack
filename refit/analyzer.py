@@ -50,6 +50,12 @@ MATCH_WEIGHT = 1.5      # search cost per unit of waveform match below OK_MATCH
 AUTO_SWAP_TRIES = 3     # re-fits that swap out cuts still rated rough
 LOOP_BARS = 8           # a jump back by at most this many bars repeats what just played ...
 LOOP_PENALTY = 2.0      # ... and doing it again (a loop) costs this much extra
+SECTION_MAX_CUTS = 40   # cut counts the Sections slider can ask for (memory allowing)
+DP_MEMORY = 1.2e9       # bytes the search's back-pointers may use
+LOOP_MODE_FROM = 4.0    # targets above this many times the source repeat one long loop ...
+LOOP_BASE = 2.0         # ... around a normal fit of about this many times the source
+LOOP_MIN_BARS = 8       # the repeated loop is at least this long (if the music allows) ...
+LOOP_LENGTH_BONUS = 0.2  # ... and longer loops (up to 32 bars) win over slightly better ones
 
 
 # --------------------------------------------------------------------------- analysis
@@ -64,11 +70,63 @@ class Analysis:
     downbeat_phase: int        # beat index mod bpb that starts a bar
     dist: np.ndarray           # (M, M) per-unit distance, M = N - 1 units
     match: np.ndarray | None = None   # (M, M) waveform match of each cut p -> b (NaN: not measured)
+    pulse: float = 1.0         # beat clarity, 0..1 (see beat_clarity); below WEAK_BEAT: weak
+
+
+WEAK_BEAT = 0.15   # beat clarity below this: no steady beat to cut on (pads, ambient, rubato)
+
+
+def beat_clarity(onset: np.ndarray, tempo: float) -> float:
+    """How clearly the music pulses at its tempo: the onset envelope's autocorrelation at one
+    beat's lag, relative to lag 0. Drums, bass and plucked parts give about 0.4-0.9; sustained
+    pads, noise and slow-changing ambient chords stay under 0.05."""
+    o = onset - onset.mean()
+    if not np.any(o) or tempo <= 0:
+        return 0.0
+    lag = int(round(60.0 / tempo * SR / HOP))
+    n = o.size
+    if lag + 3 >= n:
+        return 0.0
+    f = np.fft.rfft(o, 2 * n)
+    ac = np.fft.irfft(f * np.conj(f))[:n]
+    return float(np.clip(ac[max(1, lag - 2):lag + 3].max() / ac[0], 0.0, 1.0))
+
+
+def _decode_with_afconvert(path: str) -> str | None:
+    """Decode a file libsndfile can't read (AAC in .m4a/.mp4, ALAC) to a temporary WAV with
+    macOS's own afconvert, which honours the encoder delay the way REAPER does, so the
+    timeline and the analysis line up. Returns the WAV's path, or None without afconvert."""
+    import shutil
+    import subprocess
+    import tempfile
+    tool = shutil.which("afconvert") or ("/usr/bin/afconvert"
+                                         if os.path.exists("/usr/bin/afconvert") else None)
+    if not tool:
+        return None
+    fd, wav = tempfile.mkstemp(prefix="ys-refit-", suffix=".wav")
+    os.close(fd)
+    r = subprocess.run([tool, "-f", "WAVE", "-d", "LEF32", path, wav],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        os.remove(wav)
+        return None
+    return wav
 
 
 def _load(path: str):
     import librosa
-    y, sr = librosa.load(path, sr=SR, mono=True)
+    try:
+        y, sr = librosa.load(path, sr=SR, mono=True)
+    except Exception as e:
+        wav = _decode_with_afconvert(path)
+        if not wav:
+            ext = os.path.splitext(path)[1].lower() or "this"
+            raise SystemExit(f"error: can't read {ext} audio here ({e.__class__.__name__}). "
+                             "Use a WAV, AIFF, FLAC or MP3 copy of the music.")
+        try:
+            y, sr = librosa.load(wav, sr=SR, mono=True)
+        finally:
+            os.remove(wav)
     if y.size < SR * 4:
         raise SystemExit("error: audio is shorter than 4 seconds; nothing to refit")
     return y, sr
@@ -102,6 +160,7 @@ def analyze(path: str, beats_per_bar: int = 4, verbose: bool = False) -> Analysi
     tempo, beats = librosa.beat.beat_track(onset_envelope=onset, sr=sr, hop_length=HOP,
                                            trim=False, units="frames")
     tempo = float(np.atleast_1d(tempo)[0])
+    pulse = beat_clarity(onset, tempo)
     beats = np.unique(np.asarray(beats, dtype=int))
     if beats.size < 3 * beats_per_bar:
         raise SystemExit("error: too few beats detected; is this a rhythmic music bed?")
@@ -165,9 +224,9 @@ def analyze(path: str, beats_per_bar: int = 4, verbose: bool = False) -> Analysi
     if verbose:
         print(f"analysis: downbeat phase scores {np.round(phase_scores, 2).tolist()}",
               file=sys.stderr)
-        print(f"analysis: {M} beats, {tempo:.1f} BPM, downbeat phase {phase}, "
+        print(f"analysis: {M} beats, {tempo:.1f} BPM, beat clarity {pulse:.2f}, downbeat phase {phase}, "
               f"{time.time() - t0:.1f}s (waveform match {time.time() - t1:.1f}s)", file=sys.stderr)
-    return Analysis(path, duration, tempo, beat_times, beats_per_bar, phase, dist, match)
+    return Analysis(path, duration, tempo, beat_times, beats_per_bar, phase, dist, match, pulse)
 
 
 MATCH_MAX_DIST = 1.0      # cuts measured for waveform match: context distance up to this
@@ -230,7 +289,7 @@ def match_table(y: np.ndarray, sr: int, beat_times: np.ndarray, dist: np.ndarray
     return out
 
 
-ANALYSIS_VERSION = 3
+ANALYSIS_VERSION = 4
 LINEAR_XFADE_CORR = 0.4   # aligned edits at least this correlated get a linear crossfade
 
 
@@ -256,20 +315,22 @@ def analyze_cached(path: str, beats_per_bar: int = 4, verbose: bool = False) -> 
             if verbose:
                 print("analysis: cached", file=sys.stderr)
             return Analysis(path, float(z["duration"]), float(z["tempo"]), z["beat_times"],
-                            beats_per_bar, int(z["phase"]), z["dist"], z["match"])
+                            beats_per_bar, int(z["phase"]), z["dist"], z["match"],
+                            float(z["pulse"]))
         except Exception:
             pass
     a = analyze(path, beats_per_bar, verbose)
+    tmp = f"{cfile}.{os.getpid()}.tmp.npz"          # two analyses of one file don't collide
     try:
         os.makedirs(cdir, exist_ok=True)
-        tmp = cfile + ".tmp.npz"
         np.savez_compressed(tmp, duration=a.duration, tempo=a.tempo, beat_times=a.beat_times,
                             phase=a.downbeat_phase, dist=a.dist.astype(np.float32),
-                            match=a.match)
+                            match=a.match, pulse=a.pulse)
         os.replace(tmp, cfile)
         _prune_cache(cdir)
     except OSError:
-        pass
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
     return a
 
 
@@ -347,9 +408,15 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
                 avoid: list[tuple[int, int]] | None = None,
                 keep: tuple[float, float] | None = None,
                 exclude: list[tuple[int, int]] | None = None,
-                verbose: bool = False) -> Plan:
+                verbose: bool = False, allow_loop: bool = True) -> Plan:
     """exclude: cuts (from_beat, to_beat) that came out rough after alignment in an earlier
-    try; they no longer count as clean and cost extra."""
+    try; they no longer count as clean and cost extra.
+
+    Targets above LOOP_MODE_FROM times the source (a bed under a whole episode) don't go
+    through the search directly: its memory and time grow with the target. Instead one long,
+    clean backward jump is picked as a loop, a normal fit of about LOOP_BASE times the source
+    is searched that plays the loop's span whole, and the loop is repeated there as many times
+    as the length needs."""
     bt = a.beat_times
     M = len(bt) - 1
     bpb = a.beats_per_bar
@@ -428,13 +495,22 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
         prefer = max(0, int(round(target / (section_bars * bpb * median_unit))) - 1)
     K = (max_cuts if cuts is None else cuts) + 1       # cut counts tracked: 0 .. K-1
     if prefer is not None:
-        K = min(17, max(K, prefer + 1))
+        K = min(SECTION_MAX_CUTS + 1, max(K, prefer + 1))
     # Lengthening: each backward jump can add at most the editable span (less one minimum
     # run), so a long target needs at least this many cuts. Track enough of them.
     if cuts is None:
         gain = max(1, (hi_p - lo_p) - R)
         need = int(math.ceil(max(0.0, t_exact - M) / gain))
-        K = min(64, max(K, need + 2))
+        # headroom: the fewest cuts that reach the length are rarely all clean ones
+        K = min(64, max(K, 2 * need + 4))
+    # Memory: the search keeps a back-pointer (int16) per layer, cut count, unit, run length
+    # and loop flag. Keep that under DP_MEMORY by tracking fewer cut counts; a target that
+    # can't be reached with those goes to loop mode.
+    per_k = (T_hi + 1) * (M + 1) * (R + 1) * 2 * 2
+    k_budget = max(2, int(DP_MEMORY // per_k))
+    too_big = cuts is None and need + 2 > k_budget
+    if cuts is None:
+        K = min(K, k_budget)
     tolerance = median_unit if snap == "beat" else median_unit * bpb
     # Loops. A short jump back after another one (land, play a bar or two, jump back to the
     # same spot), with only short jumps forward between them, costs extra in the search; and
@@ -445,6 +521,33 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
 
     def duration_of(runs):
         return head + tail + sum(float(unit[s:e].sum()) for s, e in runs)
+
+    def describe(plan):
+        plan.jumps = []
+        for p, b in zip([r[1] for r in plan.runs[:-1]], [r[0] for r in plan.runs[1:]], strict=True):
+            plan.jumps.append({"from_beat": int(p), "to_beat": int(b),
+                               "from_time": round(float(bt[p]), 4),
+                               "to_time": round(float(bt[b]), 4),
+                               "distance": round(float(D[p, b]), 4),
+                               "on_bar": bool(p_on_bar[p, b]),
+                               "keeps_meter": bool(same_pos[p, b]),
+                               "match_estimate": (None if np.isnan(match[p, b])
+                                                  else round(float(match[p, b]), 3))})
+        return plan
+
+    if allow_loop and cuts is None and (t_exact > LOOP_MODE_FROM * M or too_big):
+        plan = _loop_plan(a, target, full, unit, bt, P, B, ok & clean & (cost <= max_cost),
+                          cost + pen, R, bpb, keep, verbose,
+                          lambda base_target, loop_keep: search_path(
+                              a, base_target, intro=intro, outro=outro,
+                              min_run_bars=min_run_bars, max_cost=max_cost,
+                              jump_penalty=jump_penalty, offbar_penalty=offbar_penalty,
+                              meter_penalty=meter_penalty, snap=snap, context=context,
+                              max_cuts=max_cuts, section_bars=section_bars, avoid=avoid,
+                              keep=loop_keep, exclude=exclude, verbose=verbose,
+                              allow_loop=False))
+        if plan is not None:
+            return describe(plan)
 
     # First only clean cuts. If no clean path reaches the length, remember the nearest length
     # one does reach, then allow the rest, more and more loosely.
@@ -459,7 +562,7 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
         plan, closest = _layered_dp(M, R, K, T_hi, ep, eb, ec, kind, jump_penalty,
                                     duration_of, target, tolerance,
                                     lo=max(1, int(t_exact) - window), cuts=cuts, prefer=prefer,
-                                    max_plays=max_plays)
+                                    max_plays=max_plays, loop_bpb=bpb)
         if only_clean:
             clean_length = closest
         if plan is not None and (cuts is None or len(plan.runs) - 1 == cuts or thr >= 1e9):
@@ -467,21 +570,52 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
             if verbose:
                 print(f"search: {ep.size} candidate {'clean ' if only_clean else ''}jumps at "
                       f"cost <= {thr:.2f}, {len(plan.runs) - 1} cut(s)", file=sys.stderr)
-            for p, b in zip([r[1] for r in plan.runs[:-1]], [r[0] for r in plan.runs[1:]], strict=True):
-                plan.jumps.append({"from_beat": int(p), "to_beat": int(b),
-                                   "from_time": round(float(bt[p]), 4),
-                                   "to_time": round(float(bt[b]), 4),
-                                   "distance": round(float(D[p, b]), 4),
-                                   "on_bar": bool(p_on_bar[p, b]),
-                                   "keeps_meter": bool(same_pos[p, b]),
-                                   "match_estimate": (None if np.isnan(match[p, b])
-                                                      else round(float(match[p, b]), 3))})
-            return plan
+            return describe(plan)
     if keep is not None:
         raise SystemExit("error: can't keep that part at this length; try a longer length or "
                          "keep a shorter part")
     raise SystemExit("error: no path reaches the target length; try a different length, "
                      "fewer cuts or a shorter minimum section")
+
+
+def _loop_plan(a, target, full, unit, bt, P, B, good, score, R, bpb, keep, verbose, base_fit):
+    """Loop mode for very long targets (see search_path). good: clean candidate jumps;
+    score: their cost. base_fit(base_target, keep) runs the normal search. Returns a Plan, or
+    None when no loop works (the caller then searches as usual)."""
+    span = P - B
+    cand = good & (B < P) & (span >= R)
+    if keep is not None:                     # the kept part plays whole in every repeat
+        u0, u1 = keep_units(a, keep)
+        cand &= (B <= u0) & (P >= u1)
+    long_enough = cand & (span >= LOOP_MIN_BARS * bpb)
+    if long_enough.any():
+        cand = long_enough
+    if not cand.any():
+        return None
+    rank = np.where(cand, score - LOOP_LENGTH_BONUS * np.minimum(span / (32 * bpb), 1.0), np.inf)
+    for flat in np.argsort(rank, axis=None)[:5]:
+        if not np.isfinite(rank.flat[flat]):
+            break
+        p, b = (int(x) for x in np.unravel_index(flat, rank.shape))
+        loop_s = float(unit[b:p].sum())
+        n = max(1, int(math.ceil((target - LOOP_BASE * full) / loop_s)))
+        try:
+            base = base_fit(target - n * loop_s, (float(bt[b]), float(bt[p])))
+        except SystemExit:
+            continue
+        runs = base.runs
+        at = next((i for i, (s, e) in enumerate(runs) if s <= b and e >= p), None)
+        if at is None:
+            continue
+        s, e = runs[at]
+        runs = runs[:at] + [(s, p)] + [(b, p)] * (n - 1) + [(b, e)] + runs[at + 1:]
+        if verbose:
+            print(f"loop mode: beats {b}-{p} ({loop_s:.1f} s) played {n + 1} times around a "
+                  f"{target - n * loop_s:.1f} s fit", file=sys.stderr)
+        return Plan(runs=runs, cost=base.cost,
+                    clean_length=None if base.clean_length is None
+                    else base.clean_length + n * loop_s)
+    return None
 
 
 _DP_KERNEL = None
@@ -572,7 +706,7 @@ def _dp_kernel():
 
 
 def _layered_dp(M, R, K, T_hi, ep, eb, ec, kind, lam, duration_of, target, tolerance, lo,
-                cuts=None, prefer=None, max_plays=None):
+                cuts=None, prefer=None, max_plays=None, loop_bpb=4):
     """DAG layered by units played. State (k, p, r, f): k cuts so far, next unit to play is p
     (p == M: done), r = units since the last cut (capped at R), f = since the last long cut
     there has been a short jump back. Step: play p -> (k, p+1, r+1); or, if r == R and
@@ -588,6 +722,7 @@ def _layered_dp(M, R, K, T_hi, ep, eb, ec, kind, lam, duration_of, target, toler
     nearer ones (the cut count still comes first when it's given). Returns (plan or None,
     closest): closest is the length of the candidate nearest the target, inside the
     tolerance or not (None if none)."""
+    loop_units = LOOP_BARS * loop_bpb
     order = np.lexsort((eb, ep))                 # adjacency by departure unit, then landing
     ep, eb, ec, kd = ep[order], eb[order], ec[order], kind[order]
     adj_ptr = np.searchsorted(ep, np.arange(M + 1)).astype(np.int64)
@@ -610,6 +745,13 @@ def _layered_dp(M, R, K, T_hi, ep, eb, ec, kind, lam, duration_of, target, toler
             for s, e in runs:
                 plays[s:e] += 1
             over = max(0, int(plays.max()) - max_plays)
+        # a passage looped back to back also ranks after: a short one (LOOP_BARS or less)
+        # played twice in a row, or any played three times in a row
+        jumps = [(runs[i][1], runs[i + 1][0]) for i in range(len(runs) - 1)]
+        for i in range(len(jumps) - 1):
+            if jumps[i] == jumps[i + 1] and (jumps[i][0] - jumps[i][1] <= loop_units
+                                             or (i > 0 and jumps[i - 1] == jumps[i])):
+                over += 1
         near = 0 if err <= tolerance / 2 else 1   # within half a beat = nearest; else next
         # A loop (a passage played more than max_plays times) is worse than landing within
         # a beat rather than half a beat of the target.
@@ -802,7 +944,9 @@ def refit(path: str, target: float, *, beats_per_bar=4, intro=None, outro=None, 
           align="end", min_run_bars=2, max_cost=0.6, jump_penalty=1.0, offbar_penalty=0.15,
           meter_penalty=0.5, snap="beat", context=2, verbose=False, cache=True,
           phase_align=True, cuts=None, max_cuts=6, section_bars=None, avoid=None, keep=None,
-          short=None) -> dict:
+          short=None, ending="auto") -> dict:
+    """ending: how a shorter length is reached. "cut" (always cut), "fade" (play from the
+    start and fade out), or "auto": fade out when the music has no clear beat to cut on."""
     a = analyze_cached(path, beats_per_bar, verbose) if cache else analyze(path, beats_per_bar, verbose)
     beat = float(np.median(np.diff(a.beat_times)))
     bar = beat * beats_per_bar
@@ -812,10 +956,15 @@ def refit(path: str, target: float, *, beats_per_bar=4, intro=None, outro=None, 
         xfade = default_xfade(a.beat_times)
     _, _, min_len = protected_span(a, intro, outro)
     mode = "fit"
+    weak = a.pulse < WEAK_BEAT
     if short in ("fade", "late") and target < min_len - beat / 2:
         mode = short
         plan = Plan(runs=[])
         segs = short_segments(a, target, short)
+    elif target < a.duration - beat / 2 and (ending == "fade" or (ending == "auto" and weak)):
+        mode = "fade"
+        plan = Plan(runs=[])
+        segs = short_segments(a, target, "fade")
     else:
         def fit(exclude):
             p = search_path(a, target, intro=intro, outro=outro, min_run_bars=min_run_bars,
@@ -878,6 +1027,8 @@ def refit(path: str, target: float, *, beats_per_bar=4, intro=None, outro=None, 
         "cuts_requested": "auto" if cuts is None else cuts,
         "section_bars": section_bars,
         "mode": mode,                      # fit, or for very short lengths: fade / late
+        "beat_confidence": round(a.pulse, 3),
+        "weak_beat": bool(weak),
         "min_duration": round(min_len, 3),
         "keep": list(keep) if keep and mode == "fit" else None,
         "avoided": len(avoid or []),
@@ -897,7 +1048,7 @@ def fmt(t: float) -> str:
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Fit a music bed to a target length by "
                                  "rearranging its own beats and bars.")
-    ap.add_argument("audio", help="WAV/AIFF/FLAC/MP3 file")
+    ap.add_argument("audio", help="WAV/AIFF/FLAC/MP3 file (M4A/AAC too, on macOS)")
     ap.add_argument("--target", "-t", help="target length, seconds or m:ss")
     ap.add_argument("--info", action="store_true", help="only analyse; print tempo, length and "
                     "the shortest possible fit as JSON (for the REAPER panel)")
@@ -926,6 +1077,9 @@ def main(argv=None):
     ap.add_argument("--keep", help="a part of the source that must play whole: 'A-B' in seconds")
     ap.add_argument("--short", choices=["fade", "late"], help="for lengths shorter than the "
                     "intro and ending together: fade out the end, or start later")
+    ap.add_argument("--ending", choices=["auto", "cut", "fade"], default="auto",
+                    help="shorter lengths: cut, fade out the end, or auto (fade out when the "
+                    "music has no clear beat)")
     ap.add_argument("--no-cache", action="store_true", help="re-analyse even if cached")
     ap.add_argument("--no-align", action="store_true", help="don't nudge edits (+-30 ms) to "
                     "line up the audio across each crossfade")
@@ -943,7 +1097,8 @@ def main(argv=None):
                 "source_duration": round(a.duration, 6), "tempo_bpm": round(a.tempo, 2),
                 "beats_per_bar": args.beats_per_bar, "beat_seconds": round(beat, 6),
                 "bar_seconds": round(bar, 6), "beats": len(a.beat_times),
-                "min_duration": round(min_len, 3)}
+                "min_duration": round(min_len, 3), "beat_confidence": round(a.pulse, 3),
+                "weak_beat": bool(a.pulse < WEAK_BEAT)}
         text = json.dumps(info, indent=2)
         if args.json and args.json != "-":
             with open(args.json, "w") as f:
@@ -959,7 +1114,7 @@ def main(argv=None):
                 min_run_bars=args.min_run_bars, max_cost=args.max_cost, snap=args.snap,
                 cache=not args.no_cache, phase_align=not args.no_align, verbose=not args.quiet,
                 cuts=None if args.cuts == "auto" else int(args.cuts), max_cuts=args.max_cuts,
-                section_bars=args.section_bars, short=args.short,
+                section_bars=args.section_bars, short=args.short, ending=args.ending,
                 avoid=[tuple(int(x) for x in j.split(":")) for j in args.avoid.split(",") if j]
                 if args.avoid else None,
                 keep=tuple(float(x) for x in args.keep.split("-", 1)) if args.keep else None)
@@ -988,4 +1143,12 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as e:      # one readable line for the panel; the traceback stays in the log
+        import traceback
+        traceback.print_exc()
+        print(f"error: {e.__class__.__name__}: {e}", file=sys.stderr)
+        sys.exit(1)
