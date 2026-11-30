@@ -512,22 +512,30 @@ local function frame()
   local w = select(1, ImGui.GetContentRegionAvail(ctx))
   ImGui.PushFont(ctx, CTRL)
   ImGui.SetNextItemWidth(ctx, w - 2 * SQ - 2 * SPACING)
-  local entered, txt = ImGui.InputText(ctx, "##len", S.target_text,
-    ImGui.InputTextFlags_EnterReturnsTrue | ImGui.InputTextFlags_AutoSelectAll)
+  -- No EnterReturnsTrue: with it, ReaImGui keeps the typed text to itself until Enter, so
+  -- clicking Go (or anywhere else) dropped what was typed. Without it the text is live.
+  local _, txt = ImGui.InputText(ctx, "##len", S.target_text, ImGui.InputTextFlags_AutoSelectAll)
   ImGui.PopFont(ctx)
-  if ImGui.IsItemActive(ctx) then S.target_text = txt end
+  local typing = ImGui.IsItemActive(ctx)
+  if typing then S.target_text = txt end
   local function fit_typed(text)
     local t = core.parse_time(text)
     if t and t >= MIN_LENGTH then first_version(); set_target(t); request_fit(S.target)
     else S.target_text = fmt(S.target) end
   end
-  local fired = false
-  if entered or ImGui.IsItemDeactivatedAfterEdit(ctx) then fit_typed(txt); fired = true end
-  local typing = ImGui.IsItemActive(ctx)
+  -- Enter, Tab or a click elsewhere ends the edit. Escape puts the old text back: no fit then.
+  if ImGui.IsItemDeactivatedAfterEdit(ctx) then
+    local t = core.parse_time(txt)
+    if t and math.abs(t - S.target) < 0.0005 then S.target_text = fmt(S.target)
+    else fit_typed(txt); S.typed_at = R.time_precise() end
+  end
   local over_length = ImGui.IsItemHovered(ctx)
   tooltip("Type a length, like 1:45 or 105, then click Go or press Enter. Or scroll over it to change it a bar at a time.")
   ImGui.SameLine(ctx)
-  if button("Go", SQ) and not fired then fit_typed(S.target_text) end
+  -- pressing Go ends the edit first, which already fitted: don't fit the same length twice
+  if button("Go", SQ) and not (S.typed_at and R.time_precise() - S.typed_at < 1) then
+    fit_typed(S.target_text)
+  end
   tooltip("Fit the bed to this length")
   ImGui.SameLine(ctx)
   ImGui.BeginDisabled(ctx, not bed.chain_id or S.job ~= nil)
