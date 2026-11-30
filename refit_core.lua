@@ -348,27 +348,34 @@ end
 
 --- A copied bed (duplicate, Alt-drag, copy and paste) keeps the chain id, so the items with
 --- one id can be several beds. A bed is the run of touching items that contains `item`; a run
---- also ends where the item group changes or the piece number (`seg`) starts again.
---- `items` are sorted by position.
+--- also ends where the item group changes or the piece number (`seg`) starts again. The same
+--- piece number twice is a piece the user split (its second part carries on in the source
+--- where the first part stops) or a copy placed flush after it (a one-piece bed, which isn't
+--- grouped): a new run. `items` are sorted by position.
 function core.run_of(items, item)
   local runs, run = {}, nil
-  local prev_end, prev_group, prev_seg
+  local prev_end, prev_group, prev_seg, prev_src_end
   for _, it in ipairs(items) do
     local pos = R.GetMediaItemInfo_Value(it, "D_POSITION")
+    local len = R.GetMediaItemInfo_Value(it, "D_LENGTH")
     local group = R.GetMediaItemInfo_Value(it, "I_GROUPID")
+    local take = R.GetActiveTake(it)
+    local ofs = take and R.GetMediaItemTakeInfo_Value(take, "D_STARTOFFS") or 0
     local m = get_meta(it)
     local seg = m and tonumber(m.seg)
     -- the next piece number continues a run across a gap: shortening a grouped bed by its
     -- right edge shrinks every piece, which leaves gaps between them
     local next_piece = seg and prev_seg and seg == prev_seg + 1
+    local same_piece = seg and prev_seg and seg == prev_seg
+    local split_part = same_piece and math.abs(ofs - prev_src_end) < 0.001
     if not run or (pos > prev_end + 0.01 and not next_piece) or group ~= prev_group
-        or (seg and prev_seg and seg < prev_seg) then
+        or (seg and prev_seg and seg < prev_seg) or (same_piece and not split_part) then
       run = {}; runs[#runs + 1] = run
       prev_end = -math.huge
     end
     run[#run + 1] = it
-    prev_end = math.max(prev_end, pos + R.GetMediaItemInfo_Value(it, "D_LENGTH"))
-    prev_group, prev_seg = group, seg
+    prev_end = math.max(prev_end, pos + len)
+    prev_group, prev_seg, prev_src_end = group, seg, ofs + len
   end
   for _, r in ipairs(runs) do
     for _, it in ipairs(r) do if it == item then return r end end
