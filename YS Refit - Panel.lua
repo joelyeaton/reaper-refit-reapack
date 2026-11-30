@@ -11,8 +11,8 @@
 
 local R = reaper
 local TITLE = "YS Refit"
--- The window's title bar. After "###" is ImGui's id for the window, unchanged, so the saved
--- size and dock spot carry over.
+-- The window's title bar. "###" fixes ImGui's id for the window, so the title can change
+-- without losing the saved size. (Docking is restored from our own extstate, dock_id.)
 local WINDOW_TITLE = "Reaper Refit by Yeaton Studios###YS Refit"
 
 if not R.ImGui_GetBuiltinPath then

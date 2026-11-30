@@ -51,7 +51,8 @@ AUTO_SWAP_TRIES = 3     # re-fits that swap out cuts still rated rough
 LOOP_BARS = 8           # a jump back by at most this many bars repeats what just played ...
 LOOP_PENALTY = 2.0      # ... and doing it again (a loop) costs this much extra
 SECTION_MAX_CUTS = 40   # cut counts the Sections slider can ask for (memory allowing)
-DP_MEMORY = 1.2e9       # bytes the search's back-pointers may use
+DP_STATES = 6e8         # search states per fit (layers x cut counts x units x run lengths
+                        # x loop flag): bounds the time; memory is a small part of it
 LOOP_MODE_FROM = 4.0    # targets above this many times the source repeat one long loop ...
 LOOP_BASE = 2.0         # ... around a normal fit of about this many times the source
 LOOP_MIN_BARS = 8       # the repeated loop is at least this long (if the music allows) ...
@@ -517,11 +518,11 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
         need = int(math.ceil(max(0.0, t_exact - M) / gain))
         # headroom: the fewest cuts that reach the length are rarely all clean ones
         K = min(64, max(K, 2 * need + 4))
-    # Memory: the search keeps a back-pointer (int16) per layer, cut count, unit, run length
-    # and loop flag. Keep that under DP_MEMORY by tracking fewer cut counts; a target that
-    # can't be reached with those goes to loop mode.
-    per_k = (T_hi + 1) * (M + 1) * (R + 1) * 2 * 2
-    k_budget = max(2, int(DP_MEMORY // per_k))
+    # Size: the search visits a state per layer, cut count, unit, run length and loop flag.
+    # Keep that under DP_STATES by tracking fewer cut counts; a target that can't be reached
+    # with those goes to loop mode. (Its back-pointers keep only 2 of the R+1 run lengths.)
+    per_k = (T_hi + 1) * (M + 1) * (R + 1) * 2
+    k_budget = max(2, int(DP_STATES // per_k))
     too_big = cuts is None and need + 2 > k_budget
     if cuts is None:
         K = min(K, k_budget)
@@ -648,14 +649,18 @@ def _dp_kernel():
     def kernel(M, R, K, T_hi, lo, adj_ptr, adj_b, adj_c, adj_kind, loop_pen):
         # State (k, p, r, f); f = 1 after a short jump back (adj_kind 1), kept through short
         # jumps forward (2), cleared by a long jump (0).
-        # back[t, k, p, r, f]: how that state was reached at layer t.
+        # back[t, k, p, s, f]: how state (k, p, r, f) was reached at layer t, for the two run
+        # lengths where there's a choice: s = 0 for r == 1 (reached by a jump), s = 1 for
+        # r == R. Any other r was reached by playing unit p-1 from r-1, so isn't stored; that
+        # keeps the table at 2 of R+1 run lengths (_backtrack reads it the same way).
         #   -1: played unit p-1 from (k, p-1, r-1, f)   -2: played it from (k, p-1, R, f)
         #   >= 0: jumped from (k-1, code % (M+1), R, code // (M+1))   -3: unreachable
         INF = np.inf
         cur = np.full((K, M + 1, R + 1, 2), INF)
         nxt = np.empty_like(cur)
         cur[0, 0, R, 0] = 0.0
-        back = np.full((T_hi + 1, K, M + 1, R + 1, 2), -3, dtype=np.int16)
+        back = np.full((T_hi + 1, K, M + 1, 2, 2), -3, dtype=np.int16)
+        jslot = 0 if R > 1 else 1               # with R == 1 a jump lands on r == R
         fin_c = np.full((T_hi + 1, K), INF)
         fin_r = np.zeros((T_hi + 1, K), dtype=np.int64)
         fin_f = np.zeros((T_hi + 1, K), dtype=np.int64)
@@ -666,20 +671,19 @@ def _dp_kernel():
                 for p in range(M):
                     for f in range(2):
                         # play unit p
-                        for r in range(1, R):
+                        for r in range(2, R):           # r == 1 only follows a jump
                             v = cur[k, p, r - 1, f]
                             if v < INF:
                                 nxt[k, p + 1, r, f] = v
-                                bt[k, p + 1, r, f] = -1
                         a = cur[k, p, R - 1, f]
                         b = cur[k, p, R, f]
                         if a < INF or b < INF:
                             if a <= b:
                                 nxt[k, p + 1, R, f] = a
-                                bt[k, p + 1, R, f] = -1
+                                bt[k, p + 1, 1, f] = -1
                             else:
                                 nxt[k, p + 1, R, f] = b
-                                bt[k, p + 1, R, f] = -2
+                                bt[k, p + 1, 1, f] = -2
             # jump: play unit b where p would have played (needs a full run first)
             for k in range(K - 1):
                 for p in range(M):
@@ -696,7 +700,7 @@ def _dp_kernel():
                                 v += loop_pen
                             if v < nxt[k + 1, tgt, 1, g]:
                                 nxt[k + 1, tgt, 1, g] = v
-                                bt[k + 1, tgt, 1, g] = p + f * (M + 1)
+                                bt[k + 1, tgt, jslot, g] = p + f * (M + 1)
             if t + 1 >= lo:
                 for k in range(K):
                     best = INF
@@ -796,7 +800,7 @@ def _backtrack(back, t_end, k_end, M, R, r_end, f_end=0):
     seq, jump_at = [], []
     for t in range(t_end, 0, -1):
         seq.append(p - 1)                        # unit played at step t
-        code = int(back[t, k, p, r, f])
+        code = -1 if 1 < r < R else int(back[t, k, p, 0 if r == 1 and R > 1 else 1, f])
         jump_at.append(code >= 0)
         if code >= 0:
             k, p, r, f = k - 1, code % (M + 1), R, code // (M + 1)
