@@ -62,6 +62,11 @@ local saved_dock = tonumber(R.GetExtState(core.EXT, "dock_id")) or 0
 if saved_dock < 0 then S.dock_request = saved_dock end
 
 local ctx = ImGui.CreateContext(TITLE)
+-- a toolbar button lights while the panel is open; running the action again closes it
+if R.set_action_options then
+  R.set_action_options(1 | 4)
+  R.atexit(function() R.set_action_options(8) end)
+end
 -- Two text sizes: BODY for labels and notes, CTRL for every control (the length field, all
 -- buttons, the slider), so all controls share one text size and one height.
 local BODY = ImGui.CreateFont("sans-serif", 14)

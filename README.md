@@ -33,6 +33,10 @@ ReaPack keeps the scripts up to date. Updates don't touch the analysis setup. (T
 
 Open **YS Refit - Panel** from the Actions list and select a music item.
 
+For a toolbar button: right-click a toolbar › Customize toolbar…, add **YS Refit - Panel**, and
+pick the **ys_refit** icon (installed with the scripts). The button lights while the panel is
+open; click it again to close the panel.
+
 - Type a **Length** (`1:45` or `105`) and click **Go**. **–** and **+** nudge by a bar, and so
   does scrolling over the length. The round-arrow button restores the original item.
 - With a time selection, **Use time selection** fits the bed to it.
