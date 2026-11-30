@@ -1,24 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" name="Reaper Refit" commit="bbeeb5dbc7897418c73f89c68b51c980f05c91e7">
+<index version="1" name="Reaper Refit" commit="83edef46915ad1b333ef8417a5dba6ff75c2f78f">
   <metadata>
-    <description><![CDATA[{\rtf1\ansi\deff0 Fit a music bed to any length by rearranging its own beats and bars. The real intro and ending are kept, and each edit lands on a beat with an equal-power crossfade.\par\par After installing, run "Reaper Refit - Setup" once: it sets up the Python environment for the beat analysis (uv, or Python 3.10-3.13) and offers to install ReaImGui, which the panel needs. macOS only.\par\par }]]></description>
+    <description><![CDATA[{\rtf1\ansi\deff0 Fit a music bed to any length by rearranging its own beats and bars. The real intro and ending are kept, and each edit lands on a beat with an equal-power crossfade.\par\par Also install ReaImGui (the panel's toolkit) and restart REAPER. The first time you open Reaper Refit - Panel, it sets up the beat analysis by itself; on a Mac without Python it asks once before downloading uv, which fetches Python into REAPER's resource folder. macOS only.\par\par }]]></description>
     <link rel="website">https://github.com/joelyeaton/reaper-refit-reapack</link>
   </metadata>
   <category name="Items Editing">
     <reapack name="Reaper Refit - Panel.lua" type="script" desc="Reaper Refit: fit a music bed to a length">
       <metadata>
-        <description><![CDATA[{\rtf1\ansi\deff0 Fit a music bed to any length by rearranging its own beats and bars. The real intro and ending are kept, and each edit lands on a beat with an equal-power crossfade.\par\par After installing, run "Reaper Refit - Setup" once: it sets up the Python environment for the beat analysis (uv, or Python 3.10-3.13) and offers to install ReaImGui, which the panel needs. macOS only.\par\par }]]></description>
+        <description><![CDATA[{\rtf1\ansi\deff0 Fit a music bed to any length by rearranging its own beats and bars. The real intro and ending are kept, and each edit lands on a beat with an equal-power crossfade.\par\par Also install ReaImGui (the panel's toolkit) and restart REAPER. The first time you open Reaper Refit - Panel, it sets up the beat analysis by itself; on a Mac without Python it asks once before downloading uv, which fetches Python into REAPER's resource folder. macOS only.\par\par }]]></description>
         <link rel="website">https://github.com/joelyeaton/reaper-refit-reapack</link>
       </metadata>
-      <version name="0.2.0" author="joelyeaton" time="2026-11-30T03:00:21Z">
-        <changelog><![CDATA[Setup is hands-off: the panel sets up the beat analysis by itself the first time it opens. On a Mac without Python it asks once, then downloads uv, which fetches Python and the libraries into REAPER's resource folder.]]></changelog>
-        <source main="main" file="Reaper Refit - Panel.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/bbeeb5dbc7897418c73f89c68b51c980f05c91e7/Reaper%20Refit%20-%20Panel.lua</source>
-        <source main="main" file="Reaper Refit - Fit selected music item.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/bbeeb5dbc7897418c73f89c68b51c980f05c91e7/Reaper%20Refit%20-%20Fit%20selected%20music%20item.lua</source>
-        <source main="main" file="Reaper Refit - Setup.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/bbeeb5dbc7897418c73f89c68b51c980f05c91e7/Reaper%20Refit%20-%20Setup.lua</source>
-        <source file="refit_core.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/bbeeb5dbc7897418c73f89c68b51c980f05c91e7/refit_core.lua</source>
-        <source file="refit/analyzer.py">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/bbeeb5dbc7897418c73f89c68b51c980f05c91e7/refit/analyzer.py</source>
-        <source file="setup.sh">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/bbeeb5dbc7897418c73f89c68b51c980f05c91e7/setup.sh</source>
-        <source file="requirements.txt">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/bbeeb5dbc7897418c73f89c68b51c980f05c91e7/requirements.txt</source>
+      <version name="0.2.1" author="joelyeaton" time="2026-11-30T03:01:20Z">
+        <changelog><![CDATA[Updated install notes: the panel now sets itself up.]]></changelog>
+        <source main="main" file="Reaper Refit - Panel.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/83edef46915ad1b333ef8417a5dba6ff75c2f78f/Reaper%20Refit%20-%20Panel.lua</source>
+        <source main="main" file="Reaper Refit - Fit selected music item.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/83edef46915ad1b333ef8417a5dba6ff75c2f78f/Reaper%20Refit%20-%20Fit%20selected%20music%20item.lua</source>
+        <source main="main" file="Reaper Refit - Setup.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/83edef46915ad1b333ef8417a5dba6ff75c2f78f/Reaper%20Refit%20-%20Setup.lua</source>
+        <source file="refit_core.lua">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/83edef46915ad1b333ef8417a5dba6ff75c2f78f/refit_core.lua</source>
+        <source file="refit/analyzer.py">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/83edef46915ad1b333ef8417a5dba6ff75c2f78f/refit/analyzer.py</source>
+        <source file="setup.sh">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/83edef46915ad1b333ef8417a5dba6ff75c2f78f/setup.sh</source>
+        <source file="requirements.txt">https://raw.githubusercontent.com/joelyeaton/reaper-refit-reapack/83edef46915ad1b333ef8417a5dba6ff75c2f78f/requirements.txt</source>
       </version>
     </reapack>
   </category>
