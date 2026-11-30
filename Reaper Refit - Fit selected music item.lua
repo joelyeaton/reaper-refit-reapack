@@ -1,4 +1,6 @@
 -- @description Reaper Refit: fit the selected music item to a length (quick dialog)
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Copyright (C) 2026 joelyeaton. Free software under the GNU GPL, version 3 or later (see LICENSE).
 -- @about
 --   Select a music item (or any item of a bed you've already refitted). With a time selection
 --   the bed is fitted to it and moved to its start; otherwise a small dialog asks for the

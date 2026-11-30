@@ -1,4 +1,6 @@
 -- @description Reaper Refit: panel (length, section length, drag-to-resize)
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Copyright (C) 2026 joelyeaton. Free software under the GNU GPL, version 3 or later (see LICENSE).
 -- @about
 --   A small dockable panel for fitting music beds to a length.
 --   Select a music bed, type a length (or nudge it a bar either way, or use the time

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 joelyeaton. Free software under the GNU GPL, version 3 or later (see LICENSE).
 # One-time setup for Reaper Refit's analyzer: a Python environment with librosa, numpy and
 # soundfile. Run by "Reaper Refit - Setup" and by the panel's "Set up now" button, or by hand:
 #   ./setup.sh            (creates .venv next to this file)

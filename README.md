@@ -61,3 +61,9 @@ Built from published research and open-source libraries:
 - Daniel P. W. Ellis, "Beat Tracking by Dynamic Programming", 2007 (the beat tracker in
   librosa).
 - [librosa](https://librosa.org) and [NumPy](https://numpy.org).
+
+## License
+
+Free software under the [GNU General Public License, version 3](LICENSE) or later. You can
+use, share and change it. If you distribute it, changed or not, you have to pass on the same
+freedoms and the source code.

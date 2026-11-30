@@ -1,4 +1,6 @@
 -- @description Reaper Refit: one-time setup
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Copyright (C) 2026 joelyeaton. Free software under the GNU GPL, version 3 or later (see LICENSE).
 -- @about
 --   Adds "Reaper Refit - Panel" and "Reaper Refit - Fit selected music item" to the Actions
 --   list, checks for ReaImGui (needed by the panel), and sets up the analyzer's Python

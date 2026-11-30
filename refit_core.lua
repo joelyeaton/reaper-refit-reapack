@@ -1,4 +1,6 @@
 -- Reaper Refit: shared core for the REAPER actions (panel and quick fit).
+-- SPDX-License-Identifier: GPL-3.0-or-later
+-- Copyright (C) 2026 joelyeaton. Free software under the GNU GPL, version 3 or later (see LICENSE).
 --
 -- A "bed" is either a plain audio item or a refit chain: the items one refit produced,
 -- tagged with P_EXT:ReaperRefit (chain id + settings) and grouped. Re-fitting a chain
