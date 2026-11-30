@@ -41,6 +41,8 @@ import numpy as np
 SR = 22050
 HOP = 512
 AVOID_PENALTY = 2.0     # extra cost for reusing a jump from an earlier version
+LOOP_BARS = 8           # a jump back by at most this many bars repeats what just played ...
+LOOP_PENALTY = 2.0      # ... and doing it twice in a row (a loop) costs this much extra
 
 
 # --------------------------------------------------------------------------- analysis
@@ -348,14 +350,22 @@ def search_path(a: Analysis, target: float, *, intro: float, outro: float, min_r
         need = int(math.ceil(max(0.0, t_exact - M) / gain))
         K = min(64, max(K, need + 2))
     tolerance = median_unit if snap == "beat" else median_unit * bpb
+    # Loops. Two short jumps back in a row (land, play a bar or two, jump back to the same
+    # spot) cost extra in the search; and a path that plays some passage more often than the
+    # length needs, plus one repeat, ranks after those that don't. Without these, a high cut
+    # count (short sections) is cheapest as one short loop played over and over.
+    max_plays = 2 + int(math.ceil(max(0.0, t_exact - M) / max(1, hi_p - lo_p)))
+
+    def duration_of(runs):
+        return head + tail + sum(float(unit[s:e].sum()) for s, e in runs)
 
     for thr in sorted({max_cost, max_cost * 1.3, max_cost * 1.7, max_cost * 2.5, 1e9}):
         ep, eb = np.nonzero(ok & (cost <= thr))
         ec = cost[ep, eb] + pen[ep, eb]
-        plan = _layered_dp(M, R, K, T_hi, ep, eb, ec, jump_penalty,
-                           lambda runs: head + tail + sum(float(unit[s:e].sum()) for s, e in runs),
+        short_back = (eb < ep) & (ep - eb <= LOOP_BARS * bpb)
+        plan = _layered_dp(M, R, K, T_hi, ep, eb, ec, short_back, jump_penalty, duration_of,
                            target, tolerance, lo=max(1, int(t_exact) - window), cuts=cuts,
-                           prefer=prefer)
+                           prefer=prefer, max_plays=max_plays)
         if plan is not None and (cuts is None or len(plan.runs) - 1 == cuts or thr >= 1e9):
             if verbose:
                 print(f"search: {ep.size} candidate jumps at distance <= {thr:.2f}, "
@@ -388,96 +398,117 @@ def _dp_kernel():
     from numba import njit
 
     @njit(cache=True, nogil=True)
-    def kernel(M, R, K, T_hi, lo, adj_ptr, adj_b, adj_c):
-        # back[t, k, p, r]: how state (k, p, r) at layer t was reached.
-        #   -1: played unit p-1 from (k, p-1, r-1)   -2: played it from (k, p-1, R)
-        #   >= 0: jumped from (k-1, that p, R)       -3: unreachable
+    def kernel(M, R, K, T_hi, lo, adj_ptr, adj_b, adj_c, adj_sb, loop_pen):
+        # State (k, p, r, f); f = 1 when the last jump was a short jump back (adj_sb).
+        # back[t, k, p, r, f]: how that state was reached at layer t.
+        #   -1: played unit p-1 from (k, p-1, r-1, f)   -2: played it from (k, p-1, R, f)
+        #   >= 0: jumped from (k-1, code % (M+1), R, code // (M+1))   -3: unreachable
         INF = np.inf
-        cur = np.full((K, M + 1, R + 1), INF)
+        cur = np.full((K, M + 1, R + 1, 2), INF)
         nxt = np.empty_like(cur)
-        cur[0, 0, R] = 0.0
-        back = np.full((T_hi + 1, K, M + 1, R + 1), -3, dtype=np.int16)
+        cur[0, 0, R, 0] = 0.0
+        back = np.full((T_hi + 1, K, M + 1, R + 1, 2), -3, dtype=np.int16)
         fin_c = np.full((T_hi + 1, K), INF)
         fin_r = np.zeros((T_hi + 1, K), dtype=np.int64)
+        fin_f = np.zeros((T_hi + 1, K), dtype=np.int64)
         for t in range(T_hi):
             nxt[:] = INF
             bt = back[t + 1]
             for k in range(K):
                 for p in range(M):
-                    # play unit p
-                    for r in range(1, R):
-                        v = cur[k, p, r - 1]
-                        if v < INF:
-                            nxt[k, p + 1, r] = v
-                            bt[k, p + 1, r] = -1
-                    a = cur[k, p, R - 1]
-                    b = cur[k, p, R]
-                    if a < INF or b < INF:
-                        if a <= b:
-                            nxt[k, p + 1, R] = a
-                            bt[k, p + 1, R] = -1
-                        else:
-                            nxt[k, p + 1, R] = b
-                            bt[k, p + 1, R] = -2
+                    for f in range(2):
+                        # play unit p
+                        for r in range(1, R):
+                            v = cur[k, p, r - 1, f]
+                            if v < INF:
+                                nxt[k, p + 1, r, f] = v
+                                bt[k, p + 1, r, f] = -1
+                        a = cur[k, p, R - 1, f]
+                        b = cur[k, p, R, f]
+                        if a < INF or b < INF:
+                            if a <= b:
+                                nxt[k, p + 1, R, f] = a
+                                bt[k, p + 1, R, f] = -1
+                            else:
+                                nxt[k, p + 1, R, f] = b
+                                bt[k, p + 1, R, f] = -2
             # jump: play unit b where p would have played (needs a full run first)
             for k in range(K - 1):
                 for p in range(M):
-                    v0 = cur[k, p, R]
-                    if v0 == INF:
-                        continue
-                    for e in range(adj_ptr[p], adj_ptr[p + 1]):
-                        tgt = adj_b[e] + 1
-                        v = v0 + adj_c[e]
-                        if v < nxt[k + 1, tgt, 1]:
-                            nxt[k + 1, tgt, 1] = v
-                            bt[k + 1, tgt, 1] = p
+                    for f in range(2):
+                        v0 = cur[k, p, R, f]
+                        if v0 == INF:
+                            continue
+                        for e in range(adj_ptr[p], adj_ptr[p + 1]):
+                            tgt = adj_b[e] + 1
+                            g = adj_sb[e]
+                            v = v0 + adj_c[e]
+                            if f == 1 and g == 1:
+                                v += loop_pen
+                            if v < nxt[k + 1, tgt, 1, g]:
+                                nxt[k + 1, tgt, 1, g] = v
+                                bt[k + 1, tgt, 1, g] = p + f * (M + 1)
             if t + 1 >= lo:
                 for k in range(K):
                     best = INF
                     br = 0
+                    bf = 0
                     for r in range(R + 1):
-                        if nxt[k, M, r] < best:
-                            best = nxt[k, M, r]
-                            br = r
+                        for f in range(2):
+                            if nxt[k, M, r, f] < best:
+                                best = nxt[k, M, r, f]
+                                br = r
+                                bf = f
                     fin_c[t + 1, k] = best
                     fin_r[t + 1, k] = br
-            nxt[:, M, :] = INF                   # a finished path does not continue
+                    fin_f[t + 1, k] = bf
+            nxt[:, M, :, :] = INF                # a finished path does not continue
             cur, nxt = nxt, cur
-        return back, fin_c, fin_r
+        return back, fin_c, fin_r, fin_f
 
     _DP_KERNEL = kernel
     return kernel
 
 
-def _layered_dp(M, R, K, T_hi, ep, eb, ec, lam, duration_of, target, tolerance, lo, cuts=None,
-                prefer=None):
-    """DAG layered by units played. State (k, p, r): k cuts so far, next unit to play is p
-    (p == M: done), r = units since the last cut (capped at R). Step: play p -> (k, p+1, r+1);
-    or, if r == R and k < K-1, play b instead of p -> (k+1, b+1, 1) at cost c(p, b).
+def _layered_dp(M, R, K, T_hi, ep, eb, ec, short_back, lam, duration_of, target, tolerance, lo,
+                cuts=None, prefer=None, max_plays=None):
+    """DAG layered by units played. State (k, p, r, f): k cuts so far, next unit to play is p
+    (p == M: done), r = units since the last cut (capped at R), f = the last cut was a short
+    jump back. Step: play p -> (k, p+1, r+1); or, if r == R and k < K-1, play b instead of p
+    -> (k+1, b+1, 1) at cost c(p, b), plus LOOP_PENALTY for a short jump back after another.
 
     Tracking k gives the cheapest path for every cut count at once. Every layer t in
     [lo, T_hi] that can finish yields candidates; within `tolerance` of the target, anything
     inside half of it counts as "nearest". cuts=None picks the lowest lam*k + distance;
-    cuts=N picks exactly N cuts if possible, else the nearest count that works."""
+    cuts=N picks exactly N cuts if possible, else the nearest count that works. With
+    max_plays, paths that play some unit more often than that rank after the others (the cut
+    count still comes first when it's given)."""
     order = np.lexsort((eb, ep))                 # adjacency by departure unit, then landing
-    ep, eb, ec = ep[order], eb[order], ec[order]
+    ep, eb, ec, sb = ep[order], eb[order], ec[order], short_back[order]
     adj_ptr = np.searchsorted(ep, np.arange(M + 1)).astype(np.int64)
-    back, fin_c, fin_r = _dp_kernel()(M, R, K, T_hi, lo, adj_ptr, eb.astype(np.int64),
-                                      ec.astype(np.float64))
+    back, fin_c, fin_r, fin_f = _dp_kernel()(M, R, K, T_hi, lo, adj_ptr, eb.astype(np.int64),
+                                             ec.astype(np.float64), sb.astype(np.int64),
+                                             float(LOOP_PENALTY))
     best = None
     for t, k in zip(*np.nonzero(np.isfinite(fin_c)), strict=True):
         c = float(fin_c[t, k])
-        runs = _backtrack(back, int(t), int(k), M, R, int(fin_r[t, k]))
+        runs = _backtrack(back, int(t), int(k), M, R, int(fin_r[t, k]), int(fin_f[t, k]))
         err = abs(duration_of(runs) - target)
         if err > tolerance:
             continue
+        over = 0
+        if max_plays is not None:
+            plays = np.zeros(M, dtype=np.int64)
+            for s, e in runs:
+                plays[s:e] += 1
+            over = max(0, int(plays.max()) - max_plays)
         near = 0 if err <= tolerance / 2 else 1   # within half a beat = nearest; else next
         if cuts is not None:
-            key = (abs(k - cuts), near, c)
+            key = (abs(k - cuts), near, over, c)
         elif prefer is not None:
-            key = (near, abs(k - prefer), c)
+            key = (near, over, abs(k - prefer), c)
         else:
-            key = (near, lam * k + c)
+            key = (near, over, lam * k + c)
         if best is None or key < best[0]:
             best = (key, runs, c)
     if best is None:
@@ -485,15 +516,15 @@ def _layered_dp(M, R, K, T_hi, ep, eb, ec, lam, duration_of, target, tolerance, 
     return Plan(runs=best[1], cost=best[2])
 
 
-def _backtrack(back, t_end, k_end, M, R, r_end):
-    k, p, r = k_end, M, r_end
+def _backtrack(back, t_end, k_end, M, R, r_end, f_end=0):
+    k, p, r, f = k_end, M, r_end, f_end
     seq, jump_at = [], []
     for t in range(t_end, 0, -1):
         seq.append(p - 1)                        # unit played at step t
-        code = int(back[t, k, p, r])
+        code = int(back[t, k, p, r, f])
         jump_at.append(code >= 0)
         if code >= 0:
-            k, p, r = k - 1, code, R
+            k, p, r, f = k - 1, code % (M + 1), R, code // (M + 1)
         elif code == -1:
             p, r = p - 1, r - 1
         else:
